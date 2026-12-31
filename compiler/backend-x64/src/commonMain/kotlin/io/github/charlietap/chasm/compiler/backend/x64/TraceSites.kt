@@ -1,0 +1,78 @@
+package io.github.charlietap.chasm.compiler.backend.x64
+
+/**
+ * The return addresses in a module's traceable code, by which a stack of generated frames can be read. A site is the
+ * offset just after a call, whether to another function or into the trap path.
+ */
+class TraceSites internal constructor(
+    private val offsets: IntArray,
+    private val functions: IntArray,
+    private val positions: IntArray,
+    private val frameBytes: IntArray,
+    private val accesses: ByteArray,
+) {
+    /** The site at [offset], or -1 if the code there is not one of the module's functions. */
+    fun find(offset: Long): Int {
+        var low = 0
+        var high = offsets.size - 1
+        while (low <= high) {
+            val middle = (low + high) ushr 1
+            val candidate = offsets[middle].toLong()
+            when {
+                candidate < offset -> low = middle + 1
+                candidate > offset -> high = middle - 1
+                else -> return middle
+            }
+        }
+        return NONE
+    }
+
+    /** The index of the function that [site] is in. */
+    fun function(site: Int): Int = functions[site]
+
+    /** The compiled instruction at [site], or -1 if the function had not begun. */
+    fun position(site: Int): Int = positions[site]
+
+    /** How far the function's own return address is above the word after the one that led to [site]. */
+    fun frameBytes(site: Int): Int = frameBytes[site]
+
+    /** What kind of memory access failed at [site], if that is why it trapped. */
+    fun access(site: Int): FailedAccess = FailedAccess.entries[accesses[site].toInt()]
+
+    internal class Builder {
+        private val offsets = ArrayList<Int>()
+        private val functions = ArrayList<Int>()
+        private val positions = ArrayList<Int>()
+        private val frameBytes = ArrayList<Int>()
+        private val accesses = ArrayList<Byte>()
+
+        fun add(
+            offset: Int,
+            function: Int,
+            position: Int,
+            frame: Int,
+            access: FailedAccess,
+        ) {
+            check(offsets.isEmpty() || offset > offsets.last()) { "trace sites out of order" }
+            offsets += offset
+            functions += function
+            positions += position
+            frameBytes += frame
+            accesses += access.ordinal.toByte()
+        }
+
+        fun build() = TraceSites(
+            offsets.toIntArray(),
+            functions.toIntArray(),
+            positions.toIntArray(),
+            frameBytes.toIntArray(),
+            accesses.toByteArray(),
+        )
+    }
+
+    companion object {
+        const val NONE = -1
+    }
+}
+
+enum class FailedAccess { NONE, READ, WRITE, COPY_SOURCE, COPY_DESTINATION, FILL }

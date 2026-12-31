@@ -9,7 +9,7 @@ package io.github.charlietap.chasm.compiler.backend.x64
 object NativeAbi {
 
     /** Bumped whenever the generated code or this contract changes, so cached code is never run against another version. */
-    const val VERSION = 2
+    const val VERSION = 3
 
     /** The first byte of memory 0, which must not move while the module is instantiated. */
     const val MEMORY_BASE = 0
@@ -50,8 +50,19 @@ object NativeAbi {
     /** The address of an int that is not zero once a call should stop, for code that checks for interrupts. */
     const val INTERRUPT = 12
 
+    /**
+     * The lowest address the next entry's stack may reach whatever its budget, and the end of that stack. An entry from
+     * outside these does nothing but return [WRONG_STACK].
+     */
+    const val STACK_FLOOR = 13
+    const val STACK_END = 14
+
+    /** Where the range that traceable code just failed to access ends, and its length. */
+    const val FAILED_END = 15
+    const val FAILED_BYTES = 16
+
     /** Mirrors of the module's globals, the first at this index. */
-    const val GLOBALS = 13
+    const val GLOBALS = 17
 
     const val OK = 0
     const val UNREACHABLE = 1
@@ -68,12 +79,21 @@ object NativeAbi {
 
     const val INTERRUPTED = 9
 
+    /** The caller was not on the stack it described, or was already past its floor. */
+    const val WRONG_STACK = 10
+
     /** How many of these codes there are. */
-    internal const val OUTCOMES = 10
+    internal const val OUTCOMES = 11
 
     /** Helper operations. Zero and above call the function of that index. */
     const val MEMORY_GROW = -1
 
     /** This and below make the indirect call at [NativeCode.indirectCalls]' first entry, second entry, and so on. */
     const val CALL_INDIRECT = -2
+
+    /**
+     * Traceable code asks for this before it unwinds, with the address of the innermost return address in place of
+     * values. It cannot fail.
+     */
+    const val TRACE = Int.MIN_VALUE
 }

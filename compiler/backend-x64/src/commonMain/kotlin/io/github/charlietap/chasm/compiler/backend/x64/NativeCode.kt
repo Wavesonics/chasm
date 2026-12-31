@@ -15,6 +15,8 @@ class NativeCode(
     val functionTypes: IntArray,
     /** The table index and then the type index of each kind of indirect call that the helper can be asked to make. */
     val indirectCalls: IntArray,
+    /** Null unless the code is traceable. */
+    val traceSites: TraceSites?,
 )
 
 sealed interface NativeLowering {

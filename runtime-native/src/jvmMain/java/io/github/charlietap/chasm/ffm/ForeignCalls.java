@@ -20,7 +20,10 @@ public final class ForeignCalls {
     private static final MethodHandle MMAP =
         downcall(FunctionDescriptor.of(JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG));
     private static final MethodHandle MPROTECT = downcall(FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT));
-    private static final MethodHandle MUNMAP = downcall(FunctionDescriptor.of(JAVA_INT, longs(2)));
+    private static final MethodHandle TWO_LONGS = downcall(FunctionDescriptor.of(JAVA_INT, longs(2)));
+    private static final MethodHandle THREAD_SELF = downcall(FunctionDescriptor.of(JAVA_LONG));
+    private static final MethodHandle ONE_LONG = downcall(FunctionDescriptor.of(JAVA_INT, longs(1)));
+    private static final MethodHandle THREE_LONGS = downcall(FunctionDescriptor.of(JAVA_INT, longs(3)));
     private static final MemorySegment EVERYTHING = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
 
     private ForeignCalls() {
@@ -49,7 +52,23 @@ public final class ForeignCalls {
     }
 
     public static int munmap(MemorySegment function, long address, long size) throws Throwable {
-        return (int) MUNMAP.invokeExact(function, address, size);
+        return (int) TWO_LONGS.invokeExact(function, address, size);
+    }
+
+    public static long pthreadSelf(MemorySegment function) throws Throwable {
+        return (long) THREAD_SELF.invokeExact(function);
+    }
+
+    public static int readAttributes(MemorySegment function, long thread, long attributes) throws Throwable {
+        return (int) TWO_LONGS.invokeExact(function, thread, attributes);
+    }
+
+    public static int destroyAttributes(MemorySegment function, long attributes) throws Throwable {
+        return (int) ONE_LONG.invokeExact(function, attributes);
+    }
+
+    public static int attributesStack(MemorySegment function, long attributes, long lowest, long bytes) throws Throwable {
+        return (int) THREE_LONGS.invokeExact(function, attributes, lowest, bytes);
     }
 
     public static long readWord(long address) {

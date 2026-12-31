@@ -41,10 +41,11 @@ internal class FunctionLowerer(
     val assembler: Assembler,
     private val forms: InstructionForms,
     private val functions: List<Label>,
-    private val exit: Label,
+    private val exits: Exits,
     private val indirectCalls: IndirectCalls,
     private val options: LoweringOptions,
     private val allocation: SlotAllocation,
+    private val traceSites: TraceSites.Builder? = null,
 ) {
     val unsupported = HashMap<String, Int>()
 
@@ -55,6 +56,12 @@ internal class FunctionLowerer(
     private val results = facts.type.results.types
     private val positions = Array(forms.size + 1) { Label() }
     private val traps = arrayOfNulls<Label>(NativeAbi.OUTCOMES)
+    private val tracedTraps = ArrayList<TracedTrap>()
+
+    // What a trap in the code being emitted would report.
+    private var position = NOT_BEGUN
+    private var access = FailedAccess.NONE
+    private var accessBytes = 0
     private val jumpTables = ArrayList<Pair<Label, IntArray>>()
 
     private val leaf = (0 until forms.size).none { position -> forms.instruction(position).leavesFunction() }
@@ -79,6 +86,7 @@ internal class FunctionLowerer(
         val depths = loopDepths()
         for (position in 0 until forms.size) {
             assembler.place(positions[position])
+            this.position = position
             weight = 1L shl (depths[position].coerceAtMost(MAX_WEIGHTED_DEPTH) * LOOP_WEIGHT_SHIFT)
             lower(position)
         }
@@ -87,9 +95,10 @@ internal class FunctionLowerer(
             if (label != null) {
                 assembler.place(label)
                 assembler.movImmediate(RAX, code.toLong())
-                assembler.jump(exit)
+                assembler.jump(exits.plain)
             }
         }
+        tracedTraps.forEach(::lowerTracedTrap)
         jumpTables.forEach { (table, targets) -> assembler.jumpTable(table, targets.map { target -> positions[target] }) }
     }
 
@@ -290,7 +299,58 @@ internal class FunctionLowerer(
         assembler.ret()
     }
 
-    fun trap(code: Int): Label = traps[code] ?: Label().also { label -> traps[code] = label }
+    /** Where to jump to leave with [code], or with the code already in EAX if it is [NativeAbi.PENDING_EXCEPTION]. */
+    fun trap(code: Int): Label = when {
+        options.traceable -> Label().also { label ->
+            val frame = if (position == NOT_BEGUN) savedBytes else savedBytes + frameBytes
+            tracedTraps += TracedTrap(label, code, position, frame, access, accessBytes)
+        }
+        code == NativeAbi.PENDING_EXCEPTION -> exits.plain
+        else -> traps[code] ?: Label().also { label -> traps[code] = label }
+    }
+
+    private class TracedTrap(
+        val label: Label,
+        val code: Int,
+        val position: Int,
+        val frameBytes: Int,
+        val access: FailedAccess,
+        val accessBytes: Int,
+    )
+
+    /** The checks of a load or store leave the end of its range in RCX, and those of a bulk operation in RAX with its length in RDX. */
+    private fun lowerTracedTrap(trap: TracedTrap) {
+        assembler.place(trap.label)
+        when (trap.access) {
+            FailedAccess.NONE -> Unit
+            FailedAccess.READ, FailedAccess.WRITE -> {
+                assembler.store(context(NativeAbi.FAILED_END), RCX)
+                assembler.movImmediate(RDX, trap.accessBytes.toLong())
+                assembler.store(context(NativeAbi.FAILED_BYTES), RDX)
+            }
+            FailedAccess.COPY_SOURCE, FailedAccess.COPY_DESTINATION, FailedAccess.FILL -> {
+                assembler.store(context(NativeAbi.FAILED_END), RAX)
+                assembler.store(context(NativeAbi.FAILED_BYTES), RDX)
+            }
+        }
+        if (trap.code != NativeAbi.PENDING_EXCEPTION) assembler.movImmediate(RAX, trap.code.toLong())
+        assembler.call(exits.traced)
+        traceSites?.add(assembler.size, function.index.index, trap.position, trap.frameBytes, trap.access)
+    }
+
+    private fun recordCall() {
+        traceSites?.add(assembler.size, function.index.index, position, savedBytes + frameBytes, FailedAccess.NONE)
+    }
+
+    private inline fun <T> accessing(
+        access: FailedAccess,
+        bytes: Int = 0,
+        check: () -> T,
+    ): T {
+        this.access = access
+        accessBytes = bytes
+        return check().also { this.access = FailedAccess.NONE }
+    }
 
     fun unsupported(reason: String) {
         unsupported[reason] = (unsupported[reason] ?: 0) + 1
@@ -446,6 +506,7 @@ internal class FunctionLowerer(
             callThroughHelper(target.index, site)
         } else {
             assembler.call(functions[target.index - declarations.importedFunctionCount])
+            recordCall()
         }
     }
 
@@ -474,6 +535,7 @@ internal class FunctionLowerer(
             assembler.arithmeticImmediate(CMP_EXTENSION, Location.Memory(RAX, WORD_BYTES), site.typeIndex.index, wide = true)
             assembler.jumpIf(Condition.NOT_EQUAL, throughHelper)
             assembler.op(INDIRECT, INDIRECT_CALL, Location.Memory(RAX, 0))
+            recordCall()
             assembler.jump(done)
         }
         assembler.place(throughHelper)
@@ -489,7 +551,7 @@ internal class FunctionLowerer(
         assembler.load(RDX, Location.Register(RSP))
         assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.HELPER))
         assembler.op(TEST, RAX, Location.Register(RAX))
-        assembler.jumpIf(Condition.NOT_EQUAL, exit)
+        assembler.jumpIf(Condition.NOT_EQUAL, trap(NativeAbi.PENDING_EXCEPTION))
     }
 
     private fun lowerVariable(instruction: VariableInstruction) {
@@ -549,13 +611,14 @@ internal class FunctionLowerer(
         when (bulk) {
             is BulkMemory.Copy -> {
                 load(RDX, bulk.count, wide = false)
-                rangeAddress(RDI, bulk.destinationOffset)
-                rangeAddress(RSI, bulk.sourceOffset)
+                // The interpreter also reports the source when both ranges are outside.
+                accessing(FailedAccess.COPY_SOURCE) { rangeAddress(RSI, bulk.sourceOffset) }
+                accessing(FailedAccess.COPY_DESTINATION) { rangeAddress(RDI, bulk.destinationOffset) }
                 assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.MEMMOVE))
             }
             is BulkMemory.Fill -> {
                 load(RDX, bulk.count, wide = false)
-                rangeAddress(RDI, bulk.offset)
+                accessing(FailedAccess.FILL) { rangeAddress(RDI, bulk.offset) }
                 load(RSI, bulk.value, wide = false)
                 assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.MEMSET))
             }
@@ -604,8 +667,8 @@ internal class FunctionLowerer(
     }
 
     private fun lowerAccess(access: MemoryAccess) {
-        val from = checkedAddress(access)
         val operation = access.operation
+        val from = accessing(if (access.value == null) FailedAccess.READ else FailedAccess.WRITE, operation.width) { checkedAddress(access) }
         val value = access.value
         if (value != null) {
             val register = (value as? Operand.Slot)?.let { slot -> allocation.register(slot.slot) }
@@ -650,6 +713,9 @@ internal class FunctionLowerer(
     companion object {
         const val UNSIGNED_INT = 0xFFFFFFFFL
         val INT_RANGE = Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+
+        // Before the first instruction, where the frame has yet to be made.
+        private const val NOT_BEGUN = -1
 
         private const val REFERENCES = "reference values"
         private const val LEA = 0x8D

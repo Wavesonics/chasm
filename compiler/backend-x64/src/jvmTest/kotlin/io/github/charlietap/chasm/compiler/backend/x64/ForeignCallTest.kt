@@ -42,6 +42,7 @@ class ForeignCallTest {
             context.setAtIndex(JAVA_LONG, NativeAbi.MEMORY_BASE.toLong(), memory.address())
             context.setAtIndex(JAVA_LONG, NativeAbi.MEMORY_BYTES.toLong(), PAGE)
             context.setAtIndex(JAVA_LONG, NativeAbi.HELPER.toLong(), helper(arena).address())
+            context.setAtIndex(JAVA_LONG, NativeAbi.STACK_END.toLong(), -1L)
             val enter = linker.downcallHandle(
                 mapped.asSlice(code.entry.toLong()),
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, JAVA_LONG),
@@ -66,6 +67,10 @@ class ForeignCallTest {
 
             assertEquals(NativeAbi.OK, run(CALL_TWICE, 21))
             assertEquals(43, values.getAtIndex(JAVA_LONG, 0).toInt())
+
+            context.setAtIndex(JAVA_LONG, NativeAbi.STACK_END.toLong(), 1L)
+            assertEquals(NativeAbi.WRONG_STACK, run(CALL_TWICE, 21))
+            assertEquals(21, values.getAtIndex(JAVA_LONG, 0).toInt())
         }
     }
 

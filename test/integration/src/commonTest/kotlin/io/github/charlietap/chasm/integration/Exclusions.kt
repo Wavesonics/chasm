@@ -10,9 +10,4 @@ val EXCLUSIONS: Map<String, Set<String>> = mapOf(
         "store_limits_deep_stack",
         "trap_diagnostics_deep_trace",
     ),
-    // Machine code keeps no record of the functions running when it traps.
-    NATIVE to setOf(
-        "trap_diagnostics_deep_trace",
-        "trap_diagnostics_start",
-    ),
 )

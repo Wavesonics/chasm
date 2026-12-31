@@ -20,11 +20,16 @@ import io.github.charlietap.chasm.host.HostTable
 import io.github.charlietap.chasm.host.readI32
 import io.github.charlietap.chasm.host.table
 import io.github.charlietap.chasm.host.writeI32
+import io.github.charlietap.chasm.runtime.memory.LinearMemory
 import io.github.charlietap.chasm.runtime.value.ExecutionValue
 import io.github.charlietap.chasm.runtime.value.NumberValue.F32
 import io.github.charlietap.chasm.runtime.value.NumberValue.F64
 import io.github.charlietap.chasm.runtime.value.NumberValue.I32
 import io.github.charlietap.chasm.runtime.value.NumberValue.I64
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.readString
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -252,6 +257,81 @@ class NativeInstanceTest {
         }
         assertIs<ChasmResult.Error<*>>(outer.call("spin_after_host"))
         assertEquals(I32(1), inner.result("count", I32(1)))
+    }
+
+    @Test
+    fun `a thread with a small stack runs out of it with a trap`() {
+        subjects().drop(1).forEach { subject ->
+            for (bytes in listOf(256 shl 10, 512 shl 10, 16 shl 20)) {
+                onStackOf(bytes) {
+                    val failure = assertIs<ChasmResult.Error<*>>(subject.call("recurse", I32(0)))
+                    assertTrue("CallStackExhausted" in failure.error.toString(), failure.error.toString())
+                    assertEquals(I32(10), subject.result("pick", I32(0)))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `calls that go back and forth through the host run out of stack with a trap`() {
+        subjects().drop(1).forEach { subject ->
+            var depth = 0
+            subject.host.body = { argument ->
+                depth++
+                when (val result = subject.call("call_host", I32(argument))) {
+                    is ChasmResult.Success -> 0
+                    is ChasmResult.Error -> throw HostFunctionException(result.error.toString().substringAfterLast("error="))
+                }
+            }
+            onStackOf(1 shl 20) {
+                val failure = assertIs<ChasmResult.Error<*>>(subject.call("call_host", I32(1)))
+                assertTrue("CallStackExhausted" in failure.error.toString(), failure.error.toString())
+            }
+            assertTrue(depth > 20, "only $depth calls deep")
+        }
+    }
+
+    @Test
+    fun `nothing past the memory can be accessed`() {
+        val store = store()
+        val subject = Subject(store, Host())
+        subject.instance = subject.compiled()
+        val memory = store.store.memories.single()
+        assertGuarded(memory.data)
+        assertEquals(I32(9), subject.result("grow_and_touch"))
+        assertEquals(2 * 65536, memory.data.byteSize)
+        assertGuarded(memory.data)
+    }
+
+    private fun assertGuarded(memory: LinearMemory) {
+        val start = memoryAddress(memory)
+        val mappings = SystemFileSystem.source(Path("/proc/self/maps")).buffered().use { source -> source.readString() }
+            .lines()
+            .filter(String::isNotEmpty)
+            .map { line ->
+                val (from, to) = line.substringBefore(' ').split('-').map { address -> address.toULong(16).toLong() }
+                Triple(from, to, line.substringAfter(' ').take(4))
+            }
+
+        fun permissions(address: Long) = mappings.single { (from, to) -> address in from until to }
+        assertEquals("rw-p", permissions(start).third)
+        assertEquals("rw-p", permissions(start + memory.byteSize - 1).third)
+        val guard = permissions(start + memory.byteSize)
+        assertEquals("---p", guard.third)
+        assertTrue(guard.second >= start + GUARDED_BYTES, "the guard ends at ${guard.second - start}")
+    }
+
+    @Test
+    fun `machine code can be switched off`() {
+        withSetting("chasm.native", "off") {
+            var reasons = emptyMap<String, Int>()
+            val store = store()
+            val subject = Subject(store, Host())
+            subject.instance = instance(store, module, subject.imports()) { found -> reasons = found }.expect("instantiation failed")
+            assertEquals(setOf("machine code is switched off by chasm.native"), reasons.keys)
+            assertEquals(I32(10), subject.result("pick", I32(0)))
+        }
+        assertIs<NativeCompilation.Compiled>(compile(module))
     }
 
     private companion object {

@@ -12,6 +12,11 @@ internal fun lowerEntry(
     assembler: Assembler,
     exit: Label,
 ) = with(assembler) {
+    val wrongStack = Label()
+    op(CMP, RSP, Location.Memory(RDI, NativeAbi.STACK_FLOOR * WORD_BYTES), wide = true)
+    jumpIf(Condition.BELOW, wrongStack)
+    op(CMP, RSP, Location.Memory(RDI, NativeAbi.STACK_END * WORD_BYTES), wide = true)
+    jumpIf(Condition.ABOVE_OR_EQUAL, wrongStack)
     CALLEE_SAVED.forEach(::push)
     push(RDX)
     push(R8)
@@ -24,6 +29,8 @@ internal fun lowerEntry(
     store(context(NativeAbi.ENTRY_STACK_POINTER), RSP)
     load(RAX, Location.Register(RSP))
     op(SUB, RAX, context(NativeAbi.STACK_BUDGET), wide = true)
+    op(CMP, RAX, context(NativeAbi.STACK_FLOOR), wide = true)
+    op(CMOV or Condition.BELOW, RAX, context(NativeAbi.STACK_FLOOR), wide = true, map = Assembler.MAP_0F)
     store(context(NativeAbi.STACK_LIMIT), RAX)
     load(R15, context(NativeAbi.MEMORY_BASE))
 
@@ -61,6 +68,29 @@ internal fun lowerEntry(
     arithmeticImmediate(ADD_EXTENSION, Location.Register(RSP), 2 * WORD_BYTES, wide = true)
     CALLEE_SAVED.reversed().forEach(::pop)
     ret()
+
+    place(wrongStack)
+    movImmediate(RAX, NativeAbi.WRONG_STACK.toLong())
+    ret()
+}
+
+/**
+ * Emits where a trap in traceable code arrives instead, by a call so that the return address says where it was. The
+ * helper reads the frames before [exit] discards them.
+ */
+internal fun lowerTracedExit(
+    assembler: Assembler,
+    exit: Label,
+) = with(assembler) {
+    // Kept in a register the helper preserves. The frames that used it are finished.
+    load(R12, Location.Register(RAX))
+    load(RDX, Location.Register(RSP))
+    load(RDI, Location.Register(RBX))
+    movImmediate(RSI, NativeAbi.TRACE.toLong())
+    arithmeticImmediate(AND_EXTENSION, Location.Register(RSP), -STACK_ALIGNMENT, wide = true)
+    op(INDIRECT, INDIRECT_CALL, context(NativeAbi.HELPER))
+    load(RAX, Location.Register(R12))
+    jump(exit)
 }
 
 /** Copies RCX words, leaving RCX zero. */

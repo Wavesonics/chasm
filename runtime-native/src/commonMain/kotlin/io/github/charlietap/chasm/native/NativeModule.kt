@@ -1,10 +1,13 @@
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.compiler.backend.x64.FailedAccess
 import io.github.charlietap.chasm.compiler.backend.x64.NativeAbi
+import io.github.charlietap.chasm.compiler.backend.x64.TraceSites
 import io.github.charlietap.chasm.executor.invoker.compiled.callFunction
 import io.github.charlietap.chasm.executor.invoker.compiled.raiseUnwinding
 import io.github.charlietap.chasm.executor.invoker.compiled.resolveIndirectFunction
 import io.github.charlietap.chasm.host.UnsafeHostApi
+import io.github.charlietap.chasm.runtime.diagnostic.FailedMemoryAccess
 import io.github.charlietap.chasm.runtime.error.InvocationError
 import io.github.charlietap.chasm.runtime.exception.InvocationException
 import io.github.charlietap.chasm.runtime.execution.CompiledStack
@@ -39,6 +42,9 @@ internal class NativeModule(
             maxOf(type.params.types.size, type.results.types.size)
         }?.coerceAtLeast(1) ?: 1,
     )
+
+    // On a thread whose stack is known only the store's own limit is needed besides.
+    private val ownStackLimit = store.config.limits.stackBytes ?: MAXIMUM_STACK_BYTES
 
     private val tableMirror = if (compilation.code.indirectCalls.isEmpty()) null else TableMirror(compilation, store, instance)
 
@@ -84,24 +90,80 @@ internal class NativeModule(
         argumentsStart: Int,
         results: (Int, Long) -> Unit,
     ) {
-        val budget = context.compiledStackLimit - depth
-        if (budget <= 0) throw InvocationException(InvocationError.CallStackExhausted)
+        useStack(lastKnownStack(), context, depth)
         val parameterCount = type.params.types.size
         val resultTypes = type.results.types
         val outer = active
         val activation = Activation(this, context, depth)
         for (index in 0 until parameterCount) values[index] = arguments[argumentsStart + index]
-        block[NativeAbi.STACK_BUDGET] = budget * CompiledStack.UNIT_BYTES
         publish()
         active = activation
         val outcome = try {
-            enter(entry, block.address, code, values.address, parameterCount.toLong(), resultTypes.size.toLong())
+            var outcome: Int
+            do {
+                outcome = enter(entry, block.address, code, values.address, parameterCount.toLong(), resultTypes.size.toLong())
+            } while (outcome == NativeAbi.WRONG_STACK && foundAnotherStack(context, depth))
+            outcome
         } finally {
             active = outer
             collect()
         }
         if (outcome != NativeAbi.OK) throw activation.failure(outcome)
         for (index in resultTypes.indices) results(index, canonical(values[index], resultTypes[index]))
+    }
+
+    private fun useStack(
+        stack: ThreadStack,
+        context: ExecutionContext,
+        depth: Int,
+    ) {
+        val limit = if (stack.isKnown) ownStackLimit else context.compiledStackLimit * CompiledStack.UNIT_BYTES
+        val budget = limit - depth * CompiledStack.UNIT_BYTES
+        if (budget <= 0) throw InvocationException(InvocationError.CallStackExhausted)
+        block[NativeAbi.STACK_BUDGET] = budget
+        block[NativeAbi.STACK_FLOOR] = stack.floor
+        block[NativeAbi.STACK_END] = stack.end
+    }
+
+    /** False if the code was given the right stack, and so had no room left on it. */
+    private fun foundAnotherStack(
+        context: ExecutionContext,
+        depth: Int,
+    ): Boolean {
+        val stack = measureStack()
+        if (stack.floor == block[NativeAbi.STACK_FLOOR] && stack.end == block[NativeAbi.STACK_END]) return false
+        useStack(stack, context, depth)
+        return true
+    }
+
+    /** Reads the frames from the return address at [stackPointer] out to the entry stub, whose own is no site. */
+    fun trace(
+        activation: Activation,
+        stackPointer: Long,
+    ) {
+        val sites = checkNotNull(compilation.code.traceSites)
+        val trace = NativeTraceRecord()
+        var address = stackPointer
+        while (true) {
+            val site = sites.find(readWord(address) - compilation.memory.address)
+            if (site == TraceSites.NONE) break
+            if (address == stackPointer) trace.access = failedAccess(sites.access(site))
+            if (sites.position(site) >= 0) trace.add(instance.functionAddresses[sites.function(site)].address, sites.position(site))
+            address += Long.SIZE_BYTES + sites.frameBytes(site)
+        }
+        activation.trace = trace
+    }
+
+    private fun failedAccess(access: FailedAccess): FailedMemoryAccess? {
+        val kind = when (access) {
+            FailedAccess.NONE -> return null
+            FailedAccess.READ -> FailedMemoryAccess.Kind.READ
+            FailedAccess.WRITE -> FailedMemoryAccess.Kind.WRITE
+            FailedAccess.COPY_SOURCE, FailedAccess.COPY_DESTINATION -> FailedMemoryAccess.Kind.COPY
+            FailedAccess.FILL -> FailedMemoryAccess.Kind.FILL
+        }
+        val bytes = block[NativeAbi.FAILED_BYTES]
+        return FailedMemoryAccess(kind, checkNotNull(memory), block[NativeAbi.FAILED_END] - bytes, bytes, access == FailedAccess.COPY_SOURCE)
     }
 
     /** Runs what generated code cannot do itself, on the stack of the code that asked. */
@@ -154,14 +216,21 @@ internal class Activation(
     val depth: Int,
 ) {
     var pending: Throwable? = null
+    var trace: NativeTraceRecord? = null
 
-    fun failure(code: Int): Throwable = when (code) {
+    fun failure(code: Int): Throwable {
+        val failure = failureFor(code)
+        if (failure is InvocationException) trace?.attachTo(failure)
+        return failure
+    }
+
+    private fun failureFor(code: Int): Throwable = when (code) {
         NativeAbi.UNREACHABLE -> InvocationException(InvocationError.Unreachable)
         NativeAbi.MEMORY_OUT_OF_BOUNDS -> InvocationException(InvocationError.MemoryOperationOutOfBounds)
         NativeAbi.DIVIDE_BY_ZERO -> InvocationException(InvocationError.CannotDivideIntegerByZero)
         NativeAbi.INTEGER_OVERFLOW -> InvocationException(InvocationError.IntegerOverflow)
         NativeAbi.CONVERSION_FAILED -> InvocationException(InvocationError.ConvertOperationFailed)
-        NativeAbi.CALL_STACK_EXHAUSTED -> InvocationException(InvocationError.CallStackExhausted)
+        NativeAbi.CALL_STACK_EXHAUSTED, NativeAbi.WRONG_STACK -> InvocationException(InvocationError.CallStackExhausted)
         NativeAbi.FUEL_EXHAUSTED -> InvocationException(InvocationError.FuelExhausted)
         NativeAbi.INTERRUPTED -> InvocationException(InvocationError.Interrupted)
         NativeAbi.PENDING_EXCEPTION -> checkNotNull(pending)
@@ -181,7 +250,11 @@ internal fun help(
 ): Int {
     val activation = checkNotNull(active)
     return try {
-        activation.module.serve(activation, operation, values)
+        if (operation == NativeAbi.TRACE) {
+            activation.module.trace(activation, values)
+        } else {
+            activation.module.serve(activation, operation, values)
+        }
         NativeAbi.OK
     } catch (failure: Throwable) {
         activation.pending = failure
@@ -189,6 +262,34 @@ internal fun help(
         NativeAbi.PENDING_EXCEPTION
     }
 }
+
+/** The generated functions running when a trap left them, and the access that failed if it was one. */
+internal class NativeTraceRecord {
+    private var frames = IntArray(INITIAL_FRAMES * 2)
+    private var size = 0
+    var access: FailedMemoryAccess? = null
+
+    fun add(
+        address: Int,
+        position: Int,
+    ) {
+        if (size == frames.size) frames = frames.copyOf(size * 2)
+        frames[size++] = address
+        frames[size++] = position
+    }
+
+    fun attachTo(failure: InvocationException) {
+        for (index in 0 until size step 2) failure.ranCompiled(frames[index], frames[index + 1])
+        access?.let(failure::failedAccess)
+    }
+
+    private companion object {
+        const val INITIAL_FRAMES = 16
+    }
+}
+
+// The most that Chasm lets any stack take.
+private const val MAXIMUM_STACK_BYTES = 256L shl 20
 
 private val ValueType.isHalfWord: Boolean
     get() = this is ValueType.Number && (numberType == NumberType.I32 || numberType == NumberType.F32)
@@ -210,9 +311,15 @@ private class NativeFunction(
         context: ExecutionContext,
         frame: LongArray,
         fp: Int,
-    ) = module.run(context, code, type, context.compiledCallDepth, frame, fp) { index, value ->
-        // A nested call can have replaced the stack's storage.
-        context.vstack.setFrameSlot(fp, index, value)
+    ) = try {
+        module.run(context, code, type, context.compiledCallDepth, frame, fp) { index, value ->
+            // A nested call can have replaced the stack's storage.
+            context.vstack.setFrameSlot(fp, index, value)
+        }
+    } catch (failure: InvocationException) {
+        // The interpreter's frames come next.
+        if (context.config.debugInfo) failure.ranCompiled(InvocationException.ENTERED_COMPILED_CODE, -1)
+        throw failure
     }
 
     override fun call(

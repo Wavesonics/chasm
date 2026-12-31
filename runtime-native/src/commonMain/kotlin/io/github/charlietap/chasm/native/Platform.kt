@@ -1,9 +1,29 @@
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.runtime.memory.LinearMemory
 
-/** Why this machine cannot run the backend's code, or null if it can. */
+/** Why the backend has no code for this kind of machine, or null if it has. */
 internal expect val unsupportedHost: String?
+
+/** A setting of the process called [name], from the environment as `CHASM_NATIVE` if [name] is `chasm.native`. */
+internal expect fun setting(name: String): String?
+
+/**
+ * The stack this thread was last found to be on. A virtual thread can have moved to another since, even just after this
+ * returns.
+ */
+internal expect fun lastKnownStack(): ThreadStack
+
+/** Finds the stack this thread is on now. */
+internal expect fun measureStack(): ThreadStack
+
+/** A memory with nothing accessible in the [GUARDED_BYTES] from its start but the memory itself. */
+internal expect fun guardedMemory(
+    pages: LinearMemory.Pages,
+    maximumPages: LinearMemory.Pages?,
+    config: LinearMemoryConfig,
+): LinearMemory
 
 /** The innermost entry into generated code on this thread. */
 internal expect var active: Activation?

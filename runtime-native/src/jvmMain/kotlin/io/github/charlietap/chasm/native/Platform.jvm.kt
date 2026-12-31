@@ -2,9 +2,11 @@
 
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.ffm.ForeignCalls
 import io.github.charlietap.chasm.host.ByteBufferHostMemory
 import io.github.charlietap.chasm.host.UnsafeHostApi
+import io.github.charlietap.chasm.memory.ByteBufferLinearMemory
 import io.github.charlietap.chasm.runtime.memory.LinearMemory
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
@@ -16,17 +18,30 @@ import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import java.lang.ref.Cleaner
 
-private const val PROT_READ = 1
-private const val PROT_WRITE = 2
+internal const val PROT_NONE = 0
+internal const val PROT_READ = 1
+internal const val PROT_WRITE = 2
 private const val PROT_EXEC = 4
-private const val MAP_PRIVATE = 2
-private const val MAP_ANONYMOUS = 0x20
-private const val MAP_FAILED = -1L
+internal const val MAP_PRIVATE = 2
+internal const val MAP_ANONYMOUS = 0x20
+internal const val MAP_FAILED = -1L
 
 internal actual val unsupportedHost: String? = run {
     val host = "${System.getProperty("os.name")} ${System.getProperty("os.arch")}"
     if (host == "Linux amd64") null else "machine code for $host"
 }
+
+internal actual fun setting(name: String): String? = System.getProperty(name) ?: System.getenv(name.uppercase().replace('.', '_'))
+
+internal actual fun lastKnownStack(): ThreadStack = ThreadStacks.lastKnown()
+
+internal actual fun measureStack(): ThreadStack = ThreadStacks.measure()
+
+internal actual fun guardedMemory(
+    pages: LinearMemory.Pages,
+    maximumPages: LinearMemory.Pages?,
+    config: LinearMemoryConfig,
+): LinearMemory = ByteBufferLinearMemory(pages, maximumPages, config, GuardedBacking)
 
 private val innermost = ThreadLocal<Activation?>()
 
@@ -49,7 +64,7 @@ internal actual val helperAddress: Long by lazy {
     Linker.nativeLinker().upcallStub(target, FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG), Arena.global()).address()
 }
 
-private fun function(name: String): MemorySegment =
+internal fun function(name: String): MemorySegment =
     Linker.nativeLinker().defaultLookup().find(name).orElseThrow { IllegalStateException("$name not found") }
 
 internal actual fun librarySymbol(name: String): Long = function(name).address()

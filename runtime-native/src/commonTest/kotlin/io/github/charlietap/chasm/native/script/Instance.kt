@@ -19,7 +19,7 @@ fun instance(
     imports: List<Import>,
     config: RuntimeConfig = RuntimeConfig(),
 ): ChasmResult<Instance, ChasmError.ExecutionError> {
-    val compilation = compile(module, allocateRegisters = environmentVariable("CHASM_NATIVE_REGISTERS") != "0")
+    val compilation = compile(module, allocateRegisters = environmentVariable("CHASM_NATIVE_REGISTERS") != "0", traceable = config.debugInfo)
     println(
         when (compilation) {
             is NativeCompilation.Compiled -> "[native] compiled"

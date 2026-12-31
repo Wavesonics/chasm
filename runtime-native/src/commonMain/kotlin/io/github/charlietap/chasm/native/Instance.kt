@@ -14,6 +14,7 @@ import io.github.charlietap.chasm.executor.instantiator.ModuleInstantiator
 import io.github.charlietap.chasm.executor.invoker.compiled.CompiledFunctionInstallation
 import io.github.charlietap.chasm.executor.invoker.compiled.installCompiledFunctions
 import io.github.charlietap.chasm.runtime.instance.FunctionInstance
+import io.github.charlietap.chasm.runtime.instance.ModuleInstance
 import io.github.charlietap.chasm.embedding.instance as interpretedInstance
 
 /**
@@ -25,7 +26,7 @@ fun instance(
     module: Module,
     imports: List<Import>,
     config: RuntimeConfig = RuntimeConfig(),
-    compilation: NativeCompilation = compileFor(store, module),
+    compilation: NativeCompilation = compileFor(store, module, config),
     onFallback: (Map<String, Int>) -> Unit = {},
 ): ChasmResult<Instance, ChasmError.ExecutionError> {
     if (compilation !is NativeCompilation.Compiled) {
@@ -36,8 +37,10 @@ fun instance(
     require(compilation.meterFuel == storeConfig.meterFuel) { "the module was compiled for a store that ${if (compilation.meterFuel) "meters" else "does not meter"} fuel" }
     require(compilation.interruptible == storeConfig.interruptible) { "the module was compiled for a store that ${if (compilation.interruptible) "allows" else "does not allow"} interrupts" }
     val declarations = module._declarations()
-    return instantiate(store, imports, config, { null }) { effectiveConfig, runtime, runtimeImports ->
-        ModuleInstantiator(effectiveConfig, runtime, declarations, runtimeImports) { runtimeStore, instance, _, _ ->
+    val trapSource = { instance: ModuleInstance -> NativeTrapSource(instance, module) }
+    return instantiate(store, imports, config, trapSource) { effectiveConfig, runtime, runtimeImports ->
+        ModuleInstantiator(effectiveConfig, runtime, declarations, runtimeImports, ::guardedMemoryAllocator) { runtimeStore, instance, _, _ ->
+            if (compilation.traceable) instance.compiledFrames = NativeFrames
             val native = NativeModule(compilation, runtimeStore, instance)
             val defined = declarations.functionTypeIndices.size
             val imported = instance.functionAddresses.size - defined
@@ -56,7 +59,8 @@ fun instance(
 private fun compileFor(
     store: Store,
     module: Module,
+    runtimeConfig: RuntimeConfig,
 ): NativeCompilation {
     val config = store.store.config
-    return compile(module, meterFuel = config.meterFuel, interruptible = config.interruptible)
+    return compile(module, meterFuel = config.meterFuel, interruptible = config.interruptible, traceable = runtimeConfig.debugInfo)
 }
