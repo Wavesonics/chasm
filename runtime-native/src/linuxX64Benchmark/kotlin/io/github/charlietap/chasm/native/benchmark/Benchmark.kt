@@ -2,6 +2,7 @@ package io.github.charlietap.chasm.native.benchmark
 
 import com.github.michaelbull.result.getOrThrow
 import io.github.charlietap.chasm.compiler.frontend.ModuleCompiler
+import io.github.charlietap.chasm.config.GCStrategy
 import io.github.charlietap.chasm.config.StoreConfig
 import io.github.charlietap.chasm.embedding.addFuel
 import io.github.charlietap.chasm.embedding.dsl.imports
@@ -29,14 +30,21 @@ import kotlin.time.measureTimedValue
 import io.github.charlietap.chasm.embedding.instance as interpretedInstance
 import io.github.charlietap.chasm.native.instance as nativeInstance
 
-/** `gap <module>` says what stops a module compiling; `coremark <module>` scores it interpreted and compiled; `harper` times Harper. */
+/** The settings Hammer runs plugins with. */
+internal val HAMMER_CONFIG = StoreConfig(meterFuel = true, interruptible = true, gcStrategy = GCStrategy.ARENA)
+
+/**
+ * `gap <module>` says what stops a module compiling; `coremark <module>` scores it interpreted and compiled; `harper` times
+ * Harper; `plugins <cases>` times plugins and compares what they output.
+ */
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         "gap" -> gap(read(args[1]))
         "coremark" -> coremark(read(args[1]))
         "harper" -> harper(read(args[1]), args[2].toInt(), args[3].toInt(), args.getOrNull(4))
+        "plugins" -> plugins(args[1], args.getOrNull(2))
         else -> {
-            println("usage: benchmark gap|coremark <module>, or benchmark harper <module> <paragraphs> <checks> [way]")
+            println("usage: benchmark gap|coremark <module>, harper <module> <paragraphs> <checks> [way], or plugins <cases> [case]")
             exitProcess(2)
         }
     }
@@ -47,10 +55,10 @@ internal fun read(path: String): ByteArray = SystemFileSystem.source(Path(path))
 /** A way to run a module. The compiled ones fail if the module would fall back. */
 internal class Way(
     val name: String,
-    private val metered: Boolean,
+    private val config: StoreConfig,
     private val instantiate: (Store, List<Import>) -> Instance,
 ) {
-    fun store(): Store = store(StoreConfig(meterFuel = metered)).also { store -> if (metered) addFuel(store, Long.MAX_VALUE).expect("no fuel to add") }
+    fun store(): Store = store(config).also { store -> if (config.meterFuel) addFuel(store, Long.MAX_VALUE).expect("no fuel to add") }
 
     fun instance(
         store: Store,
@@ -58,25 +66,45 @@ internal class Way(
     ): Instance = instantiate(store, imports)
 }
 
+/** [module] compiled each way and interpreted. */
 internal fun ways(module: Module): List<Way> {
-    fun compiled(
-        name: String,
-        allocateRegisters: Boolean,
-        metered: Boolean,
-    ): Way {
-        val (compilation, elapsed) = measureTimedValue { compile(module, allocateRegisters, metered) }
-        println("$name: compiled in $elapsed, ${(compilation as? NativeCompilation.Compiled)?.codeBytes} bytes of code")
-        return Way(name, metered) { store, imports ->
-            nativeInstance(store, module, imports, compilation = compilation) { reasons -> error("fell back: $reasons") }.expect("instantiation failed")
-        }
-    }
-    return listOf(
-        compiled("native", allocateRegisters = true, metered = false),
-        compiled("native, no registers", allocateRegisters = false, metered = false),
-        compiled("native, metered", allocateRegisters = true, metered = true),
-        Way("interpreter", metered = false) { store, imports -> interpretedInstance(store, module, imports).expect("instantiation failed") },
+    val metered = StoreConfig(meterFuel = true)
+    return listOfNotNull(
+        compiled("native", module, StoreConfig()),
+        compiled("native, no registers", module, StoreConfig(), allocateRegisters = false),
+        compiled("native, metered", module, metered),
+        compiled("native, as Hammer", module, HAMMER_CONFIG),
+        interpreted(module, StoreConfig()),
     )
 }
+
+/** [module] compiled, when it can be, and interpreted, both with [config]. */
+internal fun ways(
+    module: Module,
+    config: StoreConfig,
+): List<Way> = listOfNotNull(compiled("native", module, config), interpreted(module, config))
+
+private fun compiled(
+    name: String,
+    module: Module,
+    config: StoreConfig,
+    allocateRegisters: Boolean = true,
+): Way? {
+    val (compilation, elapsed) = measureTimedValue { compile(module, allocateRegisters, config.meterFuel, config.interruptible) }
+    if (compilation !is NativeCompilation.Compiled) {
+        println("$name: not supported")
+        return null
+    }
+    println("$name: compiled in $elapsed, ${compilation.codeBytes} bytes of code")
+    return Way(name, config) { store, imports ->
+        nativeInstance(store, module, imports, compilation = compilation) { reasons -> error("fell back: $reasons") }.expect("instantiation failed")
+    }
+}
+
+private fun interpreted(
+    module: Module,
+    config: StoreConfig,
+) = Way("interpreter", config) { store, imports -> interpretedInstance(store, module, imports).expect("instantiation failed") }
 
 private fun gap(bytes: ByteArray) {
     val (module, decoding) = measureTimedValue { module(bytes).expect("module did not decode") }
