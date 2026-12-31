@@ -1,4 +1,4 @@
-name: Native code generation on Windows
+name: Native code generation
 
 on:
   push:
@@ -13,12 +13,13 @@ permissions:
 jobs:
 
   jvm:
-    name: registers ${{ matrix.registers }}
-    runs-on: windows-latest
+    name: ${{ matrix.os }}, registers ${{ matrix.registers }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
+        os: [ windows-latest, macos-latest, ubuntu-24.04-arm ]
         registers: [ 1, 0 ]
     env:
       CHASM_NATIVE_REGISTERS: ${{ matrix.registers }}
@@ -53,7 +54,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: reports-${{ matrix.registers }}
+          name: reports-${{ matrix.os }}-${{ matrix.registers }}
           path: |
             **/build/test-results/jvmTest/*.xml
             **/hs_err_pid*.log
