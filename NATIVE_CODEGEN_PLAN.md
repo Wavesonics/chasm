@@ -1,0 +1,142 @@
+# Native code generation: implementation plan
+
+Turns the spike ([findings](NATIVE_CODEGEN_SPIKE.md)) into something Hammer can ship: interrupts, Wasm GC for the
+Kotlin plugins, Windows x64 and macOS arm64.
+
+**Done means:** all 15 plugins run as machine code on Linux x64, Windows x64 and macOS arm64, under Hammer's own store
+settings, with the same output as the interpreter, and anything unsupported still falls back.
+
+## What shapes the plan
+
+1. **GC is easier than the spike said, for Hammer.** Hammer uses `GCStrategy.ARENA`, which frees objects when a call
+   returns and never during it. Compiled code then has no roots to report. Only `TRADITIONAL` stores need that, and
+   they can keep the interpreter at first.
+2. **The hard part of GC is speed.** Objects live in Kotlin `LongArray`s that generated code cannot address. Going through
+   the helper for each field read would be correct but slow, so the heap's words must move to native memory.
+3. **Three targets need one lowering.** The spike writes x86_64 directly from about 200 places. Copying that for arm64 would
+   mean writing GC twice, so the split comes before both.
+4. **GraalVM is the host that ships, on every platform** (decided 2026-12-30). Hammer's Kotlin/Native UI is not planned
+   for. So the runtime over FFM is the product, and comes as early as it can. `runtime-native` stays as the quickest way
+   to test generated code, on Linux x64 and emulated arm64, and is not ported to Windows or macOS.
+5. **Arm64 can be developed on the Linux PC.** Kotlin's toolchain includes an arm64 emulator, checked to work here.
+   Windows and macOS need real machines or CI.
+
+## Milestones
+
+Each ends with the spec suite green with registers on and off, the interpreter comparison tests, and a commit series
+that could be reviewed alone.
+
+### 0. Baseline
+
+- Commit the spike. Rebase once [#132](https://github.com/CharlieTap/chasm/pull/132) lands.
+- Time all nine Kotlin plugins interpreted on `linuxX64`, through the benchmark's plugin host.
+- Add a test that runs every plugin both ways and compares output.
+
+**Decides:** how much GC is worth. If no Kotlin plugin is noticeably slow, milestone 6 can wait.
+
+### 1. Interrupts
+
+- Give each interruptible store one native word, owned by the store and freed with it. Raising or clearing
+  `Interrupt.requested` also writes that word; stores that are not interruptible allocate nothing. It needs an implementation
+  for Kotlin/Native and one for the JVM.
+- The context block points at it. A checkpoint compares it with zero and traps with `Interrupted`.
+- Update `NativeAbi.VERSION`, and stop falling back for these stores.
+
+**Tests:** interrupt a compiled loop from another thread; interrupt during a host call, and during a call the host makes
+back in; an interrupt with no call running is dropped; fuel and interrupts together. Measure the cost on Harper.
+
+### 2. GraalVM image on Linux
+
+Already shown (2026-12-30, GraalVM CE 25.0.5.1, Linux x64): an image compiled a small module at run time, mapped the code
+and ran it, including a memory trap and a call back into Kotlin. It needs three downcall and one upcall signature
+registered. Not yet tried: Harper, the full runtime, Hammer's own image.
+
+- A `runtime-ffm` module (Java 22 or later) doing what `runtime-native` does: map, enter, helper, table mirror.
+- Fixed registration metadata for its few signatures, shipped in the jar.
+- Run the spec suite through it on a JVM, then build Hammer's image with it and run Harper there.
+- Measure what a host call costs through FFM, as plugins make many.
+
+**Decides:** whether this is fast enough in Hammer's image. If not, stop here and evaluate Wasmtime, called through FFM.
+
+**After this,** Harper runs as machine code in the Linux image.
+
+### 3. Safety net
+
+Before more targets, because every later milestone relies on it.
+
+- Unmapped guard pages after linear memory, sized to cover any 32-bit address plus offset.
+- A differential fuzzer: generated modules run interpreted and compiled, comparing results, memory, globals and traps.
+  It runs for a short fixed time in the test suite, and longer by hand.
+- The thread's real stack limit in place of an assumed one.
+- A check for the CPU features the code needs, and a switch that turns compilation off.
+
+### 4. One lowering, then Windows x64
+
+- Split `backend-x64` into a shared `backend-native` (lowering, slot allocation, frame layout, `NativeAbi`) over a small
+  set of machine operations, with x86_64 as the first implementation. Output must be byte-identical before and after.
+- **Windows:** the Windows convention at the four places that touch C (entry, helper, `memmove`, `memset`), which means
+  other argument registers, 32 bytes of shadow space, and RSI and RDI saved. Calls between generated functions keep their
+  own convention.
+- Touch each page of a frame over 4 KB in order, as Windows commits stack one page at a time.
+- `runtime-ffm` maps code with `VirtualAlloc` and `VirtualProtect`.
+
+**Tests:** the suite and the plugin comparison on a JVM on Windows, then Harper in the Windows image and an MSIX build.
+
+### 5. arm64, then macOS
+
+- **An arm64 implementation** of the machine operations, tested on `linuxArm64` under the emulator. Points that differ:
+  division does not trap, so zero and overflow are checked; population count goes through a vector register; immediates
+  and offsets are shorter; conditional branches reach 1 MB, which Harper's largest functions must be checked against; the
+  instruction cache must be flushed.
+- **macOS:** `MAP_JIT`, `pthread_jit_write_protect_np` around writes, `sys_icache_invalidate`, 16 KB pages, and x18 left
+  alone. The host app needs the `allow-jit` entitlement.
+- These go in `runtime-ffm`. The writing and flushing must happen on one thread with no JVM code between, so may need a
+  small precompiled function.
+
+**Tests:** the emulated suite on every change; the suite, plugins and benchmarks on a JVM on a real Mac; one signed, notarised build
+and one Mac App Store build that start and run Harper.
+
+### 6. GC for the Kotlin plugins
+
+- **6a. Complete, not fast.** References as ordinary slots; structs, arrays, casts, `call_ref`, `memory.init`, table
+  instructions and tail calls, through the helper wherever that is simplest. Refuse GC modules in `TRADITIONAL` stores.
+- **6b. Exceptions.** Entering a `try` region records a handler (stack pointer and resume address) in the context block. A
+  throw, or a call out that raised, jumps to the newest matching one.
+- **Gate:** all nine plugins match the interpreter. Measure them.
+- **6c. Fast.** Move the heap's object words to native memory, on the JVM too, behind the current heap class, then read and write
+  fields, lengths and elements inline, and test common casts inline. Allocation stays in the helper unless it dominates.
+- **6d. `TRADITIONAL`,** only if someone needs it: publish references to a native root stack that the collector also
+  scans, using the root analyses in `backend-analysis`.
+
+**Tests:** the suite's GC and exception scripts must stop falling back. Hosts that call back in need care, since a nested call
+returning must not free what its caller's compiled frames still hold.
+
+### 7. Ship in Hammer
+
+- A disk cache keyed by module hash, `NativeAbi.VERSION`, target, CPU features and fuel setting, in a folder plugins cannot
+  write. A damaged or mismatched entry is recompiled.
+- Lowering on several threads, and compiling in the background while the interpreter serves the first call.
+- A `ModuleCompiler` for the GraalVM image, a setting, and a log line when a plugin falls back.
+- `wasmhost`'s tests run with every plugin compiled.
+
+## Order
+
+0 to 4 run in sequence. 5 and 6 are independent once 4 is done: 5 first gives Mac users Harper, 6 first gives Linux and
+Windows users the Kotlin plugins. **5 first** is suggested, as Harper is the plugin known to be slow.
+
+## Risks
+
+| Risk | Sign | Response |
+| --- | --- | --- |
+| Calls through FFM are too slow for chatty plugins | Milestone 2 measurements | Batch host calls, or keep those plugins interpreted |
+| Moving the GC heap to native memory slows the interpreter or the JVM and Android backends | Existing GC benchmarks | Make storage selectable per store |
+| Store review rejects JIT on macOS or MSIX | Milestone 4 and 5 test builds | Interpret in store builds only |
+| Miscompilation lets a plugin escape | The fuzzer | Fix, or fall back to Wasmtime |
+| Upstream does not want this | Ask before milestone 4 | Keep it as separate modules on the fork |
+
+## Decision needed
+
+**Where do Windows and macOS tests run?** The repo's workflows already run both, but using them means pushing a branch to the
+fork. Otherwise real machines are needed. Not needed until milestone 4.
+
+GraalVM needs no installing: Hammer's image build has already downloaded one to `~/.gradle/nucleus/graalvm`.
