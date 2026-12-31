@@ -2,6 +2,7 @@ package io.github.charlietap.chasm.native
 
 import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
+import io.github.charlietap.chasm.gc.HeapWords
 import io.github.charlietap.chasm.runtime.memory.LinearMemory
 
 /** The operating system and processor, for people to read. */
@@ -52,6 +53,9 @@ internal expect fun enter(
 ): Int
 
 internal expect fun readWord(address: Long): Long
+
+/** Where [words] are, which has to be for good. */
+internal expect fun addressOf(words: HeapWords): Long
 
 internal expect fun writeWord(
     address: Long,

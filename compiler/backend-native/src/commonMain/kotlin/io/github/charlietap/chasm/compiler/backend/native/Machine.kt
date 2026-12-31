@@ -38,12 +38,22 @@ internal interface Machine {
     )
 
     /**
+     * Emits where every failure of the helper arrives, with what it returned in [Registers.result]. A Wasm exception goes on
+     * at the innermost handler, and anything else, or an exception that has none, at [exit].
+     */
+    fun lowerRaise(
+        assembler: Assembler,
+        exit: Label,
+    )
+
+    /**
      * Emits where a trap in traceable code arrives instead, by a call so that the return address says where it was. The
-     * helper reads the frames before [exit] discards them.
+     * helper reads the frames before [exit] discards them. A Wasm exception goes to [raised] at once.
      */
     fun lowerTracedExit(
         assembler: Assembler,
         exit: Label,
+        raised: Label,
     )
 
     fun functionLowerer(

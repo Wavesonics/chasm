@@ -120,6 +120,21 @@ internal abstract class Assembler {
 
     abstract fun call(label: Label)
 
+    abstract fun ret()
+
+    abstract fun addressOf(
+        register: Int,
+        label: Label,
+    )
+
+    /** Adds [value], which fits an int. Either register can be the stack pointer. */
+    abstract fun addImmediate(
+        to: Int,
+        from: Int,
+        value: Long,
+        wide: Boolean = true,
+    )
+
     private companion object {
         const val INITIAL_BYTES = 4096
     }

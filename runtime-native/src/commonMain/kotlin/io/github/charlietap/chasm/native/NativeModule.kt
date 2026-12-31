@@ -1,24 +1,34 @@
 package io.github.charlietap.chasm.native
 
 import io.github.charlietap.chasm.compiler.backend.native.FailedAccess
+import io.github.charlietap.chasm.compiler.backend.native.HelperOperation
 import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
 import io.github.charlietap.chasm.compiler.backend.native.TraceSites
 import io.github.charlietap.chasm.executor.invoker.compiled.callFunction
 import io.github.charlietap.chasm.executor.invoker.compiled.raiseUnwinding
 import io.github.charlietap.chasm.executor.invoker.compiled.resolveIndirectFunction
+import io.github.charlietap.chasm.gc.GcRootMarker
 import io.github.charlietap.chasm.host.UnsafeHostApi
 import io.github.charlietap.chasm.runtime.diagnostic.FailedMemoryAccess
 import io.github.charlietap.chasm.runtime.error.InvocationError
+import io.github.charlietap.chasm.runtime.exception.HostRaisedWasmException
 import io.github.charlietap.chasm.runtime.exception.InvocationException
 import io.github.charlietap.chasm.runtime.execution.CompiledStack
 import io.github.charlietap.chasm.runtime.execution.ExecutionContext
+import io.github.charlietap.chasm.runtime.ext.function
+import io.github.charlietap.chasm.runtime.ext.toFunctionAddress
+import io.github.charlietap.chasm.runtime.ext.toLong
 import io.github.charlietap.chasm.runtime.function.CompiledFunction
+import io.github.charlietap.chasm.runtime.heap.GcRootSource
+import io.github.charlietap.chasm.runtime.instance.ExternalValue
 import io.github.charlietap.chasm.runtime.instance.FunctionInstance
 import io.github.charlietap.chasm.runtime.instance.GlobalInstance
 import io.github.charlietap.chasm.runtime.instance.MemoryInstance
 import io.github.charlietap.chasm.runtime.instance.ModuleInstance
 import io.github.charlietap.chasm.runtime.store.Store
+import io.github.charlietap.chasm.runtime.value.ReferenceValue
 import io.github.charlietap.chasm.type.FunctionType
+import io.github.charlietap.chasm.type.Mutability
 import io.github.charlietap.chasm.type.NumberType
 import io.github.charlietap.chasm.type.ValueType
 
@@ -32,6 +42,14 @@ internal class NativeModule(
     private val globals: Array<GlobalInstance> = Array(instance.globalAddresses.size) { index ->
         store.globals[instance.globalAddresses[index].address]
     }
+
+    /**
+     * The variable ones that something else can see, which are only current in [block] while generated code runs. The private
+     * ones are current there all the time once [initialized], and seldom put back, as there can be thousands.
+     */
+    private var sharedGlobals = intArrayOf()
+    private var privateGlobals = intArrayOf()
+    private var initialized = false
     private val block = NativeWords(NativeAbi.GLOBALS + globals.size)
     private val bridge = conventionBridge
     private val entry = (compilation.memory.address + compilation.code.entry).let { address -> bridge?.entry(address) ?: address }
@@ -41,19 +59,29 @@ internal class NativeModule(
         instance.functionAddresses.maxOfOrNull { address ->
             val type = store.functions[address.address].functionType
             maxOf(type.params.types.size, type.results.types.size)
-        }?.coerceAtLeast(1) ?: 1,
+        }?.coerceAtLeast(maxOf(compilation.code.minimumParameters, 1)) ?: 1,
     )
+    private val requests = HelperRequests(compilation.code.requests, store, instance)
+    private val sharing = if (compilation.code.usesObjects) store.heap.share(::addressOf) else null
+    private val functions = NativeWords(maxOf(compilation.code.functions.size, 1))
 
     // On a thread whose stack is known only the store's own limit is needed besides.
     private val ownStackLimit = store.config.limits.stackBytes ?: MAXIMUM_STACK_BYTES
 
-    private val tableMirror = if (compilation.code.indirectCalls.isEmpty()) null else TableMirror(compilation, store, instance)
+    private val tableMirror = if (requests.useFirstTable) TableMirror(compilation, store, instance) else null
 
     init {
         block[NativeAbi.MEMORY_BASE] = memory?.let { memory -> memoryAddress(memory.data) } ?: 0L
         block[NativeAbi.HELPER] = callable(helperAddress)
         block[NativeAbi.MEMMOVE] = callable(librarySymbol("memmove"))
         block[NativeAbi.MEMSET] = callable(librarySymbol("memset"))
+        compilation.code.functions.forEachIndexed { index, offset -> functions[index] = compilation.memory.address + offset }
+        block[NativeAbi.FUNCTIONS] = functions.address
+        block[NativeAbi.FUNCTION_COUNT] = compilation.code.functions.size.toLong()
+        val firstFunction = instance.functionAddresses.getOrNull(instance.functionAddresses.size - compilation.code.functions.size)
+        if (firstFunction != null) block[NativeAbi.FIRST_FUNCTION] = ReferenceValue.Function(firstFunction).toLong()
+        block[NativeAbi.TYPE_TESTS] = requests.typeTestsAddress
+        block[NativeAbi.TYPE_COUNT] = requests.typeCount.toLong()
         block[NativeAbi.INTERRUPT] = if (compilation.interruptible) store.interrupt.nativeSignal().address else 0L
     }
 
@@ -64,11 +92,29 @@ internal class NativeModule(
 
     private fun callable(function: Long): Long = bridge?.function(function) ?: function
 
-    /** Generated code sees the memory's size and the globals through copies, which are current whenever it is running. */
-    fun publish() {
-        block[NativeAbi.MEMORY_BYTES] = memory?.size?.toLong() ?: 0L
+    /** Generated code sees the memory's size and the shared globals through copies, which are current whenever it is running. */
+    private fun publish() {
+        publishMemorySize()
         block[NativeAbi.FUEL] = store.fuel.remaining
-        for (index in globals.indices) block[NativeAbi.GLOBALS + index] = globals[index].value
+        if (!initialized) initialize()
+        for (index in sharedGlobals) block[NativeAbi.GLOBALS + index] = globals[index].value
+        publishTable()
+        publishHeap()
+    }
+
+    private fun publishHeap() {
+        if (sharing == null) return
+        block[NativeAbi.HEAP] = sharing.payloadAddress
+        block[NativeAbi.DEDICATED_ARRAYS] = sharing.dedicatedArraysAddress
+        block[NativeAbi.PAGE_TYPES] = sharing.pageTypesAddress
+        block[NativeAbi.PAGE_COUNT] = sharing.pageTypesSize.toLong()
+    }
+
+    private fun publishMemorySize() {
+        block[NativeAbi.MEMORY_BYTES] = memory?.size?.toLong() ?: 0L
+    }
+
+    private fun publishTable() {
         tableMirror?.let { mirror ->
             mirror.update()
             block[NativeAbi.TABLE] = mirror.address
@@ -78,10 +124,31 @@ internal class NativeModule(
 
     private fun collect() {
         store.fuel.remaining = maxOf(block[NativeAbi.FUEL], 0L)
-        for (index in globals.indices) {
-            val value = block[NativeAbi.GLOBALS + index]
-            globals[index].value = if (globals[index].type.valueType.isHalfWord) value.toInt().toLong() else value
-        }
+        sharedGlobals.forEach(::keepGlobal)
+    }
+
+    private fun keepGlobal(index: Int) {
+        val value = block[NativeAbi.GLOBALS + index]
+        globals[index].value = if (globals[index].type.valueType.isHalfWord) value.toInt().toLong() else value
+    }
+
+    private fun initialize() {
+        val visible = instance.exports.mapNotNullTo(HashSet()) { export -> (export.value as? ExternalValue.Global)?.address }
+        val variable = globals.indices.filter { index -> globals[index].type.mutability == Mutability.Var }
+        val (shared, private) = variable.partition { index -> index < compilation.code.importedGlobals || instance.globalAddresses[index] in visible }
+        sharedGlobals = shared.toIntArray()
+        privateGlobals = private.toIntArray()
+        for (index in globals.indices) block[NativeAbi.GLOBALS + index] = globals[index].value
+        initialized = true
+        instance.beforeGlobalAccess = ::shareGlobals
+        if (compilation.code.holdsReferences) store.heap.beforeCollection { if (!instance.deallocated) privateGlobals.forEach(::keepGlobal) }
+    }
+
+    private fun shareGlobals() {
+        if (privateGlobals.isEmpty()) return
+        privateGlobals.forEach(::keepGlobal)
+        sharedGlobals += privateGlobals
+        privateGlobals = intArrayOf()
     }
 
     fun run(
@@ -97,18 +164,22 @@ internal class NativeModule(
         val parameterCount = type.params.types.size
         val resultTypes = type.results.types
         val outer = active
-        val activation = Activation(this, context, depth)
+        val heap = store.heap
+        val outerRoots = heap.compiledRoots
+        val activation = Activation(this, context, depth, outerRoots)
         for (index in 0 until parameterCount) values[index] = arguments[argumentsStart + index]
         publish()
         active = activation
+        heap.compiledRoots = activation
         val outcome = try {
             var outcome: Int
             do {
-                outcome = enter(entry, block.address, code, values.address, parameterCount.toLong(), resultTypes.size.toLong())
+                outcome = enter(entry, block.address, code, values.address, maxOf(parameterCount, compilation.code.minimumParameters).toLong(), resultTypes.size.toLong())
             } while (outcome == NativeAbi.WRONG_STACK && foundAnotherStack(context, depth))
             outcome
         } finally {
             active = outer
+            heap.compiledRoots = outerRoots
             collect()
         }
         if (outcome != NativeAbi.OK) throw activation.failure(outcome)
@@ -175,25 +246,64 @@ internal class NativeModule(
         operation: Int,
         values: Long,
     ) {
-        collect()
+        activation.stackPointer = values
+        activation.entryStackPointer = block[NativeAbi.ENTRY_STACK_POINTER]
         val context = activation.context
-        if (operation == NativeAbi.MEMORY_GROW) {
-            val previous = checkNotNull(memory).grow(readWord(values).toInt())
-            if (previous < 0 && store.config.limits.trapOnGrowFailure) throw InvocationException(InvocationError.MemoryGrowFailed)
-            writeWord(values, previous.toLong())
-        } else {
-            val function = if (operation >= 0) {
-                store.functions[instance.functionAddresses[operation].address]
-            } else {
-                val call = (NativeAbi.CALL_INDIRECT - operation) * 2
-                val table = store.tables[instance.tableAddresses[compilation.code.indirectCalls[call]].address]
-                val type = instance.runtimeTypes[compilation.code.indirectCalls[call + 1]]
-                resolveIndirectFunction(context, table, type, block[NativeAbi.INDIRECT_ELEMENT].toInt())
+        if (operation >= 0) return call(activation, store.functions[instance.functionAddresses[operation].address], values)
+        val index = NativeAbi.FIRST_REQUEST - operation
+        val request = requests[index]
+        when (request.operation) {
+            HelperOperation.CALL_INDIRECT -> {
+                val table = store.tables[instance.tableAddresses[request.first].address]
+                val target = block[NativeAbi.CALL_TARGET].toInt()
+                call(activation, resolveIndirectFunction(context, table, instance.runtimeTypes[request.second], target), values)
             }
-            val used = (block[NativeAbi.ENTRY_STACK_POINTER] - values) / CompiledStack.UNIT_BYTES
-            call(context, function, values, activation.depth + used.toInt())
+            HelperOperation.CALL_REFERENCE -> call(activation, store.function(block[NativeAbi.CALL_TARGET].toFunctionAddress()), values)
+            HelperOperation.MEMORY_GROW -> {
+                requests.serve(context, index, values)
+                publishMemorySize()
+            }
+            HelperOperation.TABLE_SET, HelperOperation.TABLE_GROW, HelperOperation.TABLE_FILL, HelperOperation.TABLE_COPY, HelperOperation.TABLE_INIT -> {
+                requests.serve(context, index, values)
+                publishTable()
+            }
+            HelperOperation.STRUCT_NEW, HelperOperation.ARRAY_NEW, HelperOperation.ARRAY_NEW_FIXED, HelperOperation.ARRAY_NEW_DATA,
+            HelperOperation.ARRAY_NEW_ELEMENT,
+            -> {
+                requests.serve(context, index, values)
+                publishHeap()
+            }
+            // Its exception can be what moves the heap, and a handler may go on from it.
+            HelperOperation.THROW -> try {
+                requests.serve(context, index, values)
+            } finally {
+                publishHeap()
+            }
+            else -> requests.serve(context, index, values)
         }
-        publish()
+    }
+
+    /** Marks what [activation]'s frames hold, and what the globals others can see are while they run. Neither says which words are references. */
+    fun visitRoots(
+        activation: Activation,
+        marker: GcRootMarker,
+    ) {
+        for (address in activation.stackPointer until activation.entryStackPointer step Long.SIZE_BYTES.toLong()) marker.markRoot(readWord(address))
+        for (index in sharedGlobals) marker.markRoot(block[NativeAbi.GLOBALS + index])
+    }
+
+    private fun call(
+        activation: Activation,
+        function: FunctionInstance,
+        values: Long,
+    ) {
+        val used = (activation.entryStackPointer - values) / CompiledStack.UNIT_BYTES
+        collect()
+        try {
+            call(activation.context, function, values, activation.depth + used.toInt())
+        } finally {
+            publish()
+        }
     }
 
     private fun call(
@@ -217,9 +327,18 @@ internal class Activation(
     val module: NativeModule,
     val context: ExecutionContext,
     val depth: Int,
-) {
+    private val outerRoots: GcRootSource?,
+) : GcRootSource {
+    /** Where the frames began and end, when they last asked the helper for something. */
+    var stackPointer = 0L
+    var entryStackPointer = 0L
     var pending: Throwable? = null
     var trace: NativeTraceRecord? = null
+
+    override fun visitRoots(marker: GcRootMarker) {
+        module.visitRoots(this, marker)
+        outerRoots?.visitRoots(marker)
+    }
 
     fun failure(code: Int): Throwable {
         val failure = failureFor(code)
@@ -236,7 +355,10 @@ internal class Activation(
         NativeAbi.CALL_STACK_EXHAUSTED, NativeAbi.WRONG_STACK -> InvocationException(InvocationError.CallStackExhausted)
         NativeAbi.FUEL_EXHAUSTED -> InvocationException(InvocationError.FuelExhausted)
         NativeAbi.INTERRUPTED -> InvocationException(InvocationError.Interrupted)
-        NativeAbi.PENDING_EXCEPTION -> checkNotNull(pending)
+        NativeAbi.NULL_REFERENCE -> InvocationException(InvocationError.NonNullReferenceExpected)
+        NativeAbi.STRUCT_EXPECTED -> InvocationException(InvocationError.StructReferenceExpected)
+        NativeAbi.ARRAY_EXPECTED -> InvocationException(InvocationError.ArrayReferenceExpected)
+        NativeAbi.PENDING_EXCEPTION, NativeAbi.THROWN -> checkNotNull(pending)
         else -> IllegalStateException("generated code returned $code")
     }
 }
@@ -244,7 +366,8 @@ internal class Activation(
 /**
  * Does what generated code asked for in [operation], and returns [NativeAbi.OK] or a trap code. Generated frames have no
  * unwind tables, so an exception must not cross them. It waits in the activation while the code returns
- * [NativeAbi.PENDING_EXCEPTION], and is thrown again on the other side.
+ * [NativeAbi.PENDING_EXCEPTION], and is thrown again on the other side. So does one that stands for a Wasm exception, unless
+ * a handler takes that from the heap.
  */
 @Suppress("TooGenericExceptionCaught")
 internal fun help(
@@ -261,10 +384,12 @@ internal fun help(
         NativeAbi.OK
     } catch (failure: Throwable) {
         activation.pending = failure
-        activation.module.publish()
-        NativeAbi.PENDING_EXCEPTION
+        if (failure.isWasmException) NativeAbi.THROWN else NativeAbi.PENDING_EXCEPTION
     }
 }
+
+private val Throwable.isWasmException: Boolean
+    get() = this is HostRaisedWasmException || this is InvocationException && error == InvocationError.ThrownException
 
 /** The generated functions running when a trap left them, and the access that failed if it was one. */
 internal class NativeTraceRecord {

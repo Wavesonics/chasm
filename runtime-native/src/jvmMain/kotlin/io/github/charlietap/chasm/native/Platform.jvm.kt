@@ -5,6 +5,7 @@ package io.github.charlietap.chasm.native
 import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.ffm.ForeignCalls
+import io.github.charlietap.chasm.gc.HeapWords
 import io.github.charlietap.chasm.host.ByteBufferHostMemory
 import io.github.charlietap.chasm.host.UnsafeHostApi
 import io.github.charlietap.chasm.memory.ByteBufferLinearMemory
@@ -80,6 +81,8 @@ internal actual fun enter(
 ): Int = ForeignCalls.enter(entry, context, code, values, parameterCount, resultCount)
 
 internal actual fun readWord(address: Long): Long = ForeignCalls.readWord(address)
+
+internal actual fun addressOf(words: HeapWords): Long = MemorySegment.ofBuffer(checkNotNull(words.buffer)).address()
 
 internal actual fun writeWord(
     address: Long,

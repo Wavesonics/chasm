@@ -117,7 +117,7 @@ internal class Arm64Assembler(
     }
 
     /** Puts the address of [label] in [register]. If [far], also uses the spill register. */
-    fun addressOf(
+    override fun addressOf(
         register: Int,
         label: Label,
     ) {
@@ -134,7 +134,7 @@ internal class Arm64Assembler(
 
     fun callAt(register: Int) = int(0xD63F0000.toInt() or (register shl 5))
 
-    fun ret() = int(0xD65F03C0.toInt())
+    override fun ret() = int(0xD65F03C0.toInt())
 
     // Integers
 
@@ -190,12 +190,11 @@ internal class Arm64Assembler(
         }
     }
 
-    /** Adds [value]. Either register can be [SP]. */
-    fun addImmediate(
+    override fun addImmediate(
         to: Int,
         from: Int,
         value: Long,
-        wide: Boolean = true,
+        wide: Boolean,
     ) {
         val magnitude = if (value < 0) -value else value
         val instruction = sized(if (value < 0) 0x51000000 else 0x11000000, wide)

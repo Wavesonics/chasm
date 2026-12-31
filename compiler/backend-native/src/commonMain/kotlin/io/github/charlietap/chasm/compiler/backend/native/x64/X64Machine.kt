@@ -48,6 +48,10 @@ internal class X64Machine(
         push(RAX)
         load(RAX, context(NativeAbi.STACK_LIMIT))
         push(RAX)
+        load(RAX, context(NativeAbi.HANDLER))
+        push(RAX)
+        op(0xC7, 0, context(NativeAbi.HANDLER), wide = true)
+        int(0)
         store(context(NativeAbi.ENTRY_STACK_POINTER), RSP)
         load(RAX, Location.Register(RSP))
         op(SUB, RAX, context(NativeAbi.STACK_BUDGET), wide = true)
@@ -70,8 +74,8 @@ internal class X64Machine(
         val several = Label()
         val done = Label()
         load(RDI, context(NativeAbi.ENTRY_STACK_POINTER))
-        load(RCX, Location.Memory(RDI, 2 * WORD_BYTES))
-        load(RDX, Location.Memory(RDI, 3 * WORD_BYTES))
+        load(RCX, Location.Memory(RDI, 3 * WORD_BYTES))
+        load(RDX, Location.Memory(RDI, 4 * WORD_BYTES))
         arithmeticImmediate(CMP_EXTENSION, Location.Register(RCX), 1, wide = true)
         jumpIf(Condition.NOT_EQUAL, several)
         store(Location.Memory(RDX, 0), RAX)
@@ -83,6 +87,8 @@ internal class X64Machine(
 
         place(exit)
         load(RSP, context(NativeAbi.ENTRY_STACK_POINTER))
+        pop(RCX)
+        store(context(NativeAbi.HANDLER), RCX)
         pop(RCX)
         store(context(NativeAbi.STACK_LIMIT), RCX)
         pop(RCX)
@@ -96,10 +102,25 @@ internal class X64Machine(
         ret()
     }
 
-    override fun lowerTracedExit(
+    override fun lowerRaise(
         assembler: Assembler,
         exit: Label,
     ) = with(assembler as X64Assembler) {
+        arithmeticImmediate(CMP_EXTENSION, Location.Register(RAX), NativeAbi.THROWN, wide = false)
+        jumpIf(Condition.NOT_EQUAL, exit)
+        load(RCX, context(NativeAbi.HANDLER))
+        op(TEST, RCX, Location.Register(RCX), wide = true)
+        jumpIf(Condition.EQUAL, exit)
+        op(INDIRECT, INDIRECT_JUMP, Location.Memory(RCX, WORD_BYTES))
+    }
+
+    override fun lowerTracedExit(
+        assembler: Assembler,
+        exit: Label,
+        raised: Label,
+    ) = with(assembler as X64Assembler) {
+        arithmeticImmediate(CMP_EXTENSION, Location.Register(RAX), NativeAbi.THROWN, wide = false)
+        jumpIf(Condition.EQUAL, raised)
         // Kept in a register the helper preserves. The frames that used it are finished.
         load(R12, Location.Register(RAX))
         val (block, operation, values) = convention.arguments

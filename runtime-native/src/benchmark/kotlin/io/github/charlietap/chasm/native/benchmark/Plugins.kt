@@ -18,17 +18,21 @@ private const val CALLS = 3
 internal fun plugins(
     directory: String,
     name: String?,
+    way: String?,
 ) {
     val cases = SystemFileSystem.list(Path(directory)).sortedBy { it.name }.filter { name == null || it.name == name }
     check(cases.isNotEmpty()) { "no cases in $directory" }
-    val differing = cases.filterNot(::sameEveryWay)
+    val differing = cases.filterNot { case -> sameEveryWay(case, way) }
     check(differing.isEmpty()) { "the outputs differ: ${differing.map { it.name }}" }
 }
 
-private fun sameEveryWay(case: Path): Boolean {
+private fun sameEveryWay(
+    case: Path,
+    only: String?,
+): Boolean {
     val module = module(read("$case/plugin.wasm")).expect("module did not decode")
     val export = read("$case/export").decodeToString().trim()
-    val outputs = ways(module, HAMMER_CONFIG).map { way ->
+    val outputs = ways(module, HAMMER_CONFIG).filter { way -> only == null || way.name == only }.map { way ->
         val host = PluginHost(
             input = read("$case/input"),
             resource = { file -> Path("$case/resources/$file").takeIf(SystemFileSystem::exists)?.let { read(it.toString()) } },

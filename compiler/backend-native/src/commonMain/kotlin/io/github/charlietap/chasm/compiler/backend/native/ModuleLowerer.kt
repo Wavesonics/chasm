@@ -1,9 +1,19 @@
 package io.github.charlietap.chasm.compiler.backend.native
 
 import io.github.charlietap.chasm.ast.module.Module
+import io.github.charlietap.chasm.cir.AggregateInstruction
 import io.github.charlietap.chasm.cir.CirModule
+import io.github.charlietap.chasm.cir.ControlInstruction
+import io.github.charlietap.chasm.cir.GlobalIndex
+import io.github.charlietap.chasm.cir.ReferenceInstruction
+import io.github.charlietap.chasm.cir.TableInstruction
+import io.github.charlietap.chasm.cir.TypeIndex
 import io.github.charlietap.chasm.compiler.backend.analysis.ModuleIndexSpaces
 import io.github.charlietap.chasm.compiler.backend.analysis.form.InstructionForms
+import io.github.charlietap.chasm.compiler.backend.analysis.form.tailCallArguments
+import io.github.charlietap.chasm.type.FunctionType
+import io.github.charlietap.chasm.type.ValueType
+import io.github.charlietap.chasm.cir.ValueType as LocalType
 
 /** Lowers [code] to machine code for [target], or reports everything in it that this backend does not support. */
 fun ModuleLowerer(
@@ -20,16 +30,22 @@ fun ModuleLowerer(
 
     if (declarations.memoryCount > 1) unsupported["multiple memories"] = 1
 
-    val indirectCalls = IndirectCalls()
+    val requests = HelperRequests()
+    val facts = moduleFacts(code, declarations)
     val exit = Label()
     machine.lowerEntry(assembler, exit)
+    val raised = if (code.functions.any { function -> function.exceptions != null }) Label() else exit
+    if (raised !== exit) {
+        assembler.place(raised)
+        machine.lowerRaise(assembler, exit)
+    }
     val tracedExit = Label()
     val traceSites = if (options.traceable) TraceSites.Builder() else null
     if (options.traceable) {
         assembler.place(tracedExit)
-        machine.lowerTracedExit(assembler, exit)
+        machine.lowerTracedExit(assembler, exit, raised)
     }
-    val exits = Exits(exit, tracedExit)
+    val exits = Exits(exit, raised, tracedExit)
 
     val labels = List(code.functions.size) { Label() }
     // Code emitted only to be weighed must not leave its references on the labels the real code is linked by.
@@ -37,10 +53,11 @@ fun ModuleLowerer(
     val offsets = IntArray(code.functions.size)
     code.functions.forEachIndexed { index, function ->
         val forms = InstructionForms(function, declarations)
+        val guarded = if (function.exceptions == null) null else SlotAllocation.guarded(machine.registers)
         // Far, so that it can be of any length, and is no shorter than the real code.
         val sizing = machine.functionLowerer(
             machine.assembler(),
-            FunctionTask(forms, sizingLabels, exits, indirectCalls, options, SlotAllocation.None, far = true),
+            FunctionTask(forms, sizingLabels, exits, requests, options, guarded ?: SlotAllocation.None, facts, far = true),
         )
         sizing.lower()
         if (sizing.unsupported.isNotEmpty()) {
@@ -52,11 +69,11 @@ fun ModuleLowerer(
             assembler.align(FUNCTION_ALIGNMENT)
             offsets[index] = assembler.size
             assembler.place(labels[index])
-            val allocation = if (options.allocateRegisters) sizing.allocation() else SlotAllocation.None
+            val allocation = guarded ?: if (options.allocateRegisters) sizing.allocation() else SlotAllocation.None
             val far = sizing.assembler.size > machine.nearFunctionBytes
             machine.functionLowerer(
                 assembler,
-                FunctionTask(forms, labels, exits, indirectCalls, options, allocation, traceSites, far),
+                FunctionTask(forms, labels, exits, requests, options, allocation, facts, traceSites, far),
             ).lower()
         }
     }
@@ -64,10 +81,33 @@ fun ModuleLowerer(
     return if (unsupported.isEmpty()) {
         check(labels.all { label -> label.position != Label.UNPLACED }) { "function was never placed" }
         val types = IntArray(offsets.size) { index -> code.functions[index].type.index }
-        NativeLowering.Lowered(NativeCode(assembler.toByteArray(), entry = 0, offsets, types, indirectCalls.toIntArray(), traceSites?.build()))
+        NativeLowering.Lowered(
+            NativeCode(assembler.toByteArray(), entry = 0, offsets, types, declarations.globalCount - module.globals.size, requests.toList(), facts.holdsReferences, facts.usesObjects, facts.tailCallWords, traceSites?.build()),
+        )
     } else {
         NativeLowering.Unsupported(unsupported, unsupportedFunctions)
     }
+}
+
+private fun moduleFacts(
+    code: CirModule,
+    declarations: ModuleIndexSpaces,
+): ModuleFacts {
+    fun FunctionType.holdsReferences() = params.types.any { type -> type is ValueType.Reference } || results.types.any { type -> type is ValueType.Reference }
+    val declared = (0 until declarations.typeCount).any { type ->
+        declarations.isFunctionType(TypeIndex(type)) && declarations.functionType(TypeIndex(type)).holdsReferences()
+    } || (0 until declarations.globalCount).any { global -> declarations.globalType(GlobalIndex(global)) is ValueType.Reference }
+    val used = code.functions.any { function ->
+        function.exceptions != null || function.frame.locals.any { local -> local is LocalType.Reference } ||
+            function.instructions.any { it is ReferenceInstruction || it is AggregateInstruction || it is TableInstruction }
+    }
+    val tailCallWords = code.functions.maxOfOrNull { function ->
+        function.instructions.maxOfOrNull { (it as? ControlInstruction)?.tailCallArguments()?.size ?: 0 } ?: 0
+    } ?: 0
+    val usesObjects = code.functions.any { function ->
+        function.instructions.any { it is AggregateInstruction || it is ReferenceInstruction.RefTestS || it is ReferenceInstruction.RefCastS || it.isCastJump }
+    }
+    return ModuleFacts(declared || used, usesObjects, tailCallWords)
 }
 
 class LoweringOptions(
@@ -81,9 +121,13 @@ class LoweringOptions(
     val traceable: Boolean = false,
 )
 
-/** Where traps go: [plain] or, by a call, [traced], both with the outcome in [Registers.result]. */
+/**
+ * Where traps go: [plain] or, by a call, [traced], both with the outcome in [Registers.result]. A failure of the helper
+ * goes to [raised] in case it is a Wasm exception, which is [plain] in a module without handlers.
+ */
 internal class Exits(
     val plain: Label,
+    val raised: Label,
     val traced: Label,
 )
 

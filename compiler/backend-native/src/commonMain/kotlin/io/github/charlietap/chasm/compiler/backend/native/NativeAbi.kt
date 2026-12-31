@@ -9,7 +9,7 @@ package io.github.charlietap.chasm.compiler.backend.native
 object NativeAbi {
 
     /** Bumped whenever the generated code or this contract changes, so cached code is never run against another version. */
-    const val VERSION = 3
+    const val VERSION = 4
 
     /** The first byte of memory 0, which must not move while the module is instantiated. */
     const val MEMORY_BASE = 0
@@ -41,8 +41,8 @@ object NativeAbi {
     const val TABLE_ELEMENT_WORDS = 2
     const val NO_TYPE = -1L
 
-    /** The table element an indirect call through the helper is for. */
-    const val INDIRECT_ELEMENT = 10
+    /** The table element or the reference that a call through the helper is to. */
+    const val CALL_TARGET = 10
 
     /** How many more checkpoints metered code may pass. Below zero once it has run out. */
     const val FUEL = 11
@@ -61,8 +61,40 @@ object NativeAbi {
     const val FAILED_END = 15
     const val FAILED_BYTES = 16
 
+    /**
+     * The innermost handler in the frames since the entry, or zero. It is two words in its function's frame: the handler
+     * outside it, and the address to go on at. The code there finds its frame from this.
+     */
+    const val HANDLER = 17
+
+    /**
+     * The code of the module's own functions, how many there are, and a reference to the first of them. The rest have the
+     * references that follow. Generated code sends a call to any other reference through the helper.
+     */
+    const val FUNCTIONS = 18
+    const val FUNCTION_COUNT = 19
+    const val FIRST_FUNCTION = 20
+
+    /**
+     * Where the heap has its objects, if the module uses any, as its `HeapSharing` describes: the address of address zero,
+     * the arrays with words of their own, and the types of pages and how many of those there are.
+     */
+    const val HEAP = 21
+    const val DEDICATED_ARRAYS = 22
+    const val PAGE_TYPES = 23
+    const val PAGE_COUNT = 24
+
+    /**
+     * What is known of type tests, and how many types that covers. There is an address for each of [NativeCode.requests],
+     * of a byte for each type of object: [TEST_HOLDS], [TEST_FAILS], or zero until the helper has been asked.
+     */
+    const val TYPE_TESTS = 25
+    const val TYPE_COUNT = 26
+    const val TEST_HOLDS = 1
+    const val TEST_FAILS = 2
+
     /** Mirrors of the module's globals, the first at this index. */
-    const val GLOBALS = 17
+    const val GLOBALS = 27
 
     const val OK = 0
     const val UNREACHABLE = 1
@@ -82,14 +114,23 @@ object NativeAbi {
     /** The caller was not on the stack it described, or was already past its floor. */
     const val WRONG_STACK = 10
 
+    /** The helper kept a Wasm exception, for a handler if there is one, and otherwise as for [PENDING_EXCEPTION]. */
+    const val THROWN = 11
+
+    const val NULL_REFERENCE = 12
+
+    /** There was null, or a reference to something else, where a struct or an array had to be. */
+    const val STRUCT_EXPECTED = 13
+    const val ARRAY_EXPECTED = 14
+
     /** How many of these codes there are. */
-    internal const val OUTCOMES = 11
+    internal const val OUTCOMES = 15
 
-    /** Helper operations. Zero and above call the function of that index. */
-    const val MEMORY_GROW = -1
-
-    /** This and below make the indirect call at [NativeCode.indirectCalls]' first entry, second entry, and so on. */
-    const val CALL_INDIRECT = -2
+    /**
+     * What the helper is asked for. Zero and above call the function of that index, and this and below are for the first of
+     * [NativeCode.requests], the second, and so on.
+     */
+    const val FIRST_REQUEST = -1
 
     /**
      * Traceable code asks for this before it unwinds, with the address of the innermost return address in place of

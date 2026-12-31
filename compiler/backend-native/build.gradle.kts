@@ -28,7 +28,10 @@ kotlin {
                 api(projects.ast)
                 api(projects.cir)
 
+                implementation(projects.compiler.backendAbi)
                 implementation(projects.compiler.backendAnalysis)
+                implementation(projects.gc)
+                implementation(projects.runtime.value)
                 implementation(projects.typeSystem)
             }
         }

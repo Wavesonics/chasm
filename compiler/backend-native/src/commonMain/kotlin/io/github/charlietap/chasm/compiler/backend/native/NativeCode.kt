@@ -13,8 +13,14 @@ class NativeCode(
     val functions: IntArray,
     /** The type indices of the same functions. */
     val functionTypes: IntArray,
-    /** The table index and then the type index of each kind of indirect call that the helper can be asked to make. */
-    val indirectCalls: IntArray,
+    val importedGlobals: Int,
+    /** What the code asks the helper for, besides calls to imported functions. */
+    val requests: List<HelperRequest>,
+    val holdsReferences: Boolean,
+    /** Whether the code finds objects itself, with what [NativeAbi.HEAP] and those after it say. */
+    val usesObjects: Boolean,
+    /** An entry must pass at least this many parameters, whatever they are, so that a tail call has room for its own. */
+    val minimumParameters: Int,
     /** Null unless the code is traceable. */
     val traceSites: TraceSites?,
 )

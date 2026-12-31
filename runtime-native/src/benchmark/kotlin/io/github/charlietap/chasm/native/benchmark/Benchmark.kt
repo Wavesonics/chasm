@@ -42,9 +42,9 @@ fun main(args: Array<String>) {
         "gap" -> gap(read(args[1]))
         "coremark" -> coremark(read(args[1]))
         "harper" -> harper(read(args[1]), args[2].toInt(), args[3].toInt(), args.getOrNull(4))
-        "plugins" -> plugins(args[1], args.getOrNull(2))
+        "plugins" -> plugins(args[1], args.getOrNull(2), args.getOrNull(3))
         else -> {
-            println("usage: benchmark gap|coremark <module>, harper <module> <paragraphs> <checks> [way], or plugins <cases> [case]")
+            println("usage: benchmark gap|coremark <module>, harper <module> <paragraphs> <checks> [way], or plugins <cases> [case] [way]")
             exitProcess(2)
         }
     }

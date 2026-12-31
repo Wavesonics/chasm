@@ -190,7 +190,7 @@ internal class X64Assembler : Assembler() {
         byte(0x58 or (register and LOW_THREE))
     }
 
-    fun ret() = byte(0xC3)
+    override fun ret() = byte(0xC3)
 
     override fun jump(label: Label) {
         byte(0xE9)
@@ -211,7 +211,14 @@ internal class X64Assembler : Assembler() {
         relative(label)
     }
 
-    fun leaRelative(
+    override fun addImmediate(
+        to: Int,
+        from: Int,
+        value: Long,
+        wide: Boolean,
+    ) = op(LEA, to, Location.Memory(from, value.toInt()), wide)
+
+    override fun addressOf(
         register: Int,
         label: Label,
     ) {

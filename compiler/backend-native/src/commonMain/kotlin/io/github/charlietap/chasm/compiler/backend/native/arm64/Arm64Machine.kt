@@ -52,10 +52,11 @@ internal object Arm64Machine : Machine {
     private const val OUTER_ENTRY = 1
     private const val RESULT_COUNT = 2
     private const val VALUES = 3
-    private const val SAVED = 4
+    private const val OUTER_HANDLER = 4
+    private const val SAVED = 6
     private val CALLEE_SAVED = CONTEXT..28
-    private const val FRAME_RECORD = 14
-    private const val FRAME_WORDS = 16
+    private const val FRAME_RECORD = 16
+    private const val FRAME_WORDS = 18
 
     override fun assembler() = Arm64Assembler()
 
@@ -94,6 +95,9 @@ internal object Arm64Machine : Machine {
         store(frame(OUTER_ENTRY), 9)
         load(9, context(NativeAbi.STACK_LIMIT))
         store(frame(OUTER_LIMIT), 9)
+        load(9, context(NativeAbi.HANDLER))
+        store(frame(OUTER_HANDLER), 9)
+        store(context(NativeAbi.HANDLER), ZERO)
         addImmediate(9, SP, 0)
         store(context(NativeAbi.ENTRY_STACK_POINTER), 9)
         load(10, context(NativeAbi.STACK_BUDGET))
@@ -137,6 +141,8 @@ internal object Arm64Machine : Machine {
         store(context(NativeAbi.STACK_LIMIT), 9)
         load(9, frame(OUTER_ENTRY))
         store(context(NativeAbi.ENTRY_STACK_POINTER), 9)
+        load(9, frame(OUTER_HANDLER))
+        store(context(NativeAbi.HANDLER), 9)
         load(FRAME_POINTER, frame(FRAME_RECORD))
         load(LINK, frame(FRAME_RECORD + 1))
         CALLEE_SAVED.forEachIndexed { index, register -> load(register, frame(SAVED + index)) }
@@ -148,10 +154,25 @@ internal object Arm64Machine : Machine {
         ret()
     }
 
-    override fun lowerTracedExit(
+    override fun lowerRaise(
         assembler: Assembler,
         exit: Label,
     ) = with(assembler as Arm64Assembler) {
+        compareImmediate(X0, NativeAbi.THROWN.toLong(), wide = false)
+        jumpIf(Condition.NOT_EQUAL, exit)
+        load(X1, context(NativeAbi.HANDLER))
+        jumpIfZero(X1, zero = true, wide = true, exit)
+        load(X1, Location.Memory(X1, WORD_BYTES))
+        jumpTo(X1)
+    }
+
+    override fun lowerTracedExit(
+        assembler: Assembler,
+        exit: Label,
+        raised: Label,
+    ) = with(assembler as Arm64Assembler) {
+        compareImmediate(X0, NativeAbi.THROWN.toLong(), wide = false)
+        jumpIf(Condition.EQUAL, raised)
         // Kept in a register the helper preserves. The frames that used it are finished.
         move(registers.calleeSavedSlots[0], X0)
         // Just beneath the frame, where a function called instead would have put it.

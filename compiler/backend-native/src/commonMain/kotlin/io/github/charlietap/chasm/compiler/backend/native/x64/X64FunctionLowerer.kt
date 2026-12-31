@@ -1,5 +1,6 @@
 package io.github.charlietap.chasm.compiler.backend.native.x64
 
+import io.github.charlietap.chasm.cir.PackedType
 import io.github.charlietap.chasm.compiler.backend.analysis.form.BulkMemory
 import io.github.charlietap.chasm.compiler.backend.analysis.form.ConditionForm
 import io.github.charlietap.chasm.compiler.backend.analysis.form.MemoryAccess
@@ -15,6 +16,12 @@ import io.github.charlietap.chasm.compiler.backend.native.Location
 import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
 import io.github.charlietap.chasm.compiler.backend.native.SlotAllocation
 import io.github.charlietap.chasm.compiler.backend.native.WORD_BYTES
+import io.github.charlietap.chasm.compiler.backend.native.WORD_SHIFT
+import io.github.charlietap.chasm.gc.HeapSharing
+import io.github.charlietap.chasm.runtime.encoder.RV_SHIFT_BITS
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_ARRAY
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_NULL
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_STRUCT
 import io.github.charlietap.chasm.type.NumberType
 
 /** Uses RAX, RCX, RDX, XMM0 and XMM1 as scratch. */
@@ -57,13 +64,12 @@ internal class X64FunctionLowerer(
 
     override fun keepReturnAddress() = Unit
 
-    override fun leaveFrame(
+    override fun releaseFrame(
         saved: List<Int>,
         frameBytes: Int,
     ) {
         if (frameBytes > 0) assembler.arithmeticImmediate(ADD_EXTENSION, Location.Register(RSP), frameBytes, wide = true)
         saved.reversed().forEach(assembler::pop)
-        assembler.ret()
     }
 
     override fun storeImmediate(
@@ -124,13 +130,13 @@ internal class X64FunctionLowerer(
         load(RAX, selector, wide = false)
         assembler.arithmeticImmediate(CMP_EXTENSION, Location.Register(RAX), cases, wide = false)
         assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
-        assembler.leaRelative(RCX, table)
+        assembler.addressOf(RCX, table)
         assembler.op(MOVSXD, RAX, Location.Memory(RCX, 0, index = RAX, scale = 2), wide = true)
         assembler.op(ADD, RAX, Location.Register(RCX), wide = true)
         assembler.op(INDIRECT, INDIRECT_JUMP, Location.Register(RAX))
     }
 
-    override fun callTableElement(
+    override fun findTableElement(
         element: Operand,
         type: Int,
         otherwise: Label,
@@ -143,17 +149,204 @@ internal class X64FunctionLowerer(
         assembler.op(ADD, RAX, context(NativeAbi.TABLE), wide = true)
         assembler.arithmeticImmediate(CMP_EXTENSION, Location.Memory(RAX, WORD_BYTES), type, wide = true)
         assembler.jumpIf(Condition.NOT_EQUAL, otherwise)
-        assembler.op(INDIRECT, INDIRECT_CALL, Location.Memory(RAX, 0))
+        assembler.load(RAX, Location.Memory(RAX, 0))
     }
 
-    override fun callHelper(operation: Int) {
+    override fun findFunction(
+        reference: Operand,
+        otherwise: Label,
+    ) {
+        load(RAX, reference, wide = true)
+        // Leaves the function's place in the module, or far more if the low byte says it is not a function.
+        assembler.op(SUB, RAX, context(NativeAbi.FIRST_FUNCTION), wide = true)
+        assembler.op(SHIFT_IMMEDIATE, ROR, Location.Register(RAX), wide = true)
+        assembler.byte(RV_SHIFT_BITS)
+        assembler.op(CMP, RAX, context(NativeAbi.FUNCTION_COUNT), wide = true)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
+        assembler.load(RCX, context(NativeAbi.FUNCTIONS))
+        assembler.load(RAX, Location.Memory(RCX, 0, index = RAX, scale = WORD_SHIFT))
+    }
+
+    override fun callAddress() = assembler.op(INDIRECT, INDIRECT_CALL, Location.Register(RAX))
+
+    override fun jumpToAddress() = assembler.op(INDIRECT, INDIRECT_JUMP, Location.Register(RAX))
+
+    override fun branchOnTag(
+        reference: Operand,
+        tag: Int,
+        holds: Boolean,
+        target: Label,
+    ) {
+        assembler.op(MOVE_BYTE, RAX, readable(reference, RAX, wide = false), map = X64Assembler.MAP_0F, byteRegister = true)
+        branchOnResult(tag, holds, target)
+    }
+
+    override fun branchOnResult(
+        value: Int,
+        holds: Boolean,
+        target: Label,
+    ) {
+        assembler.arithmeticImmediate(CMP_EXTENSION, Location.Register(RAX), value, wide = false)
+        assembler.jumpIf(if (holds) Condition.EQUAL else Condition.NOT_EQUAL, target)
+    }
+
+    override fun fieldOfResult(
+        field: Int,
+        otherwise: Label,
+    ): Location.Memory {
+        requireTag(RV_TYPE_STRUCT, otherwise)
+        scaleAddress()
+        assembler.load(RCX, context(NativeAbi.HEAP))
+        return Location.Memory(RAX, field * WORD_BYTES, index = RCX)
+    }
+
+    override fun elementOf(
+        array: Operand,
+        index: Operand,
+        otherwise: Label,
+    ): Location.Memory {
+        val dedicated = Label()
+        val found = Label()
+        loadArray(array, dedicated, otherwise)
+        load(RCX, index, wide = false)
+        assembler.op(CMP, RCX, Location.Memory(RAX, 0))
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
+        assembler.place(found)
+        aside(dedicated) {
+            findDedicatedArray()
+            load(RCX, index, wide = false)
+            assembler.op(CMP, RCX, Location.Memory(RAX, WORD_BYTES))
+            assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
+            assembler.load(RAX, Location.Memory(RAX, 0))
+            assembler.jump(found)
+        }
+        return Location.Memory(RAX, WORD_BYTES, index = RCX, scale = WORD_SHIFT)
+    }
+
+    override fun loadArrayLength(
+        array: Operand,
+        otherwise: Label,
+    ) {
+        val dedicated = Label()
+        val found = Label()
+        loadArray(array, dedicated, otherwise)
+        assembler.load(RAX, Location.Memory(RAX, 0))
+        assembler.place(found)
+        aside(dedicated) {
+            findDedicatedArray()
+            assembler.load(RAX, Location.Memory(RAX, WORD_BYTES))
+            assembler.jump(found)
+        }
+    }
+
+    /** Leaves the address of [array] in RAX, or only the reference if it jumps to [dedicated]. */
+    private fun loadArray(
+        array: Operand,
+        dedicated: Label,
+        otherwise: Label,
+    ) {
+        load(RAX, array, wide = true)
+        requireTag(RV_TYPE_ARRAY, otherwise)
+        assembler.op(TEST_BIT, TEST_BIT_EXTENSION, Location.Register(RAX), wide = true, map = X64Assembler.MAP_0F)
+        assembler.byte(DEDICATED_BIT)
+        assembler.jumpIf(Condition.BELOW, dedicated)
+        scaleAddress()
+        assembler.op(ADD, RAX, context(NativeAbi.HEAP), wide = true)
+    }
+
+    private fun requireTag(
+        tag: Long,
+        otherwise: Label,
+    ) {
+        assembler.byte(COMPARE_AL)
+        assembler.byte(tag.toInt())
+        assembler.jumpIf(Condition.NOT_EQUAL, otherwise)
+    }
+
+    /** Turns the reference in RAX into how many bytes its address is from address zero. The tag is too small to matter. */
+    private fun scaleAddress() {
+        assembler.op(SHIFT_IMMEDIATE, SHR, Location.Register(RAX), wide = true)
+        assembler.byte(RV_SHIFT_BITS - WORD_SHIFT)
+    }
+
+    /** Turns the reference in RAX into the address of its array's entry in [NativeAbi.DEDICATED_ARRAYS]. */
+    private fun findDedicatedArray() {
+        assembler.op(SHIFT_IMMEDIATE, SHR, Location.Register(RAX), wide = true)
+        assembler.byte(RV_SHIFT_BITS)
+        assembler.arithmeticImmediate(AND_EXTENSION, Location.Register(RAX), HeapSharing.DEDICATED_ADDRESS_BIT - 1, wide = false)
+        assembler.op(SHIFT_IMMEDIATE, SHL, Location.Register(RAX), wide = true)
+        assembler.byte(DEDICATED_ARRAY_SHIFT)
+        assembler.op(ADD, RAX, context(NativeAbi.DEDICATED_ARRAYS), wide = true)
+    }
+
+    override fun storeObjectWord(
+        to: Location.Memory,
+        value: Operand,
+    ) {
+        val held = registerHolding(value)
+        val register = if (held != SlotAllocation.NONE) held else RDX.also { load(RDX, value, wide = true) }
+        assembler.store(to, register)
+    }
+
+    override fun testObject(
+        reference: Operand,
+        test: Int,
+        nullable: Boolean,
+        holds: Label,
+        fails: Label,
+        unknown: Label,
+    ) {
+        val other = Label()
+        load(RAX, reference, wide = true)
+        assembler.op(MOVE_BYTE, RCX, Location.Register(RAX), map = X64Assembler.MAP_0F, byteRegister = true)
+        assembler.arithmeticImmediate(SUB_EXTENSION, Location.Register(RCX), RV_TYPE_STRUCT.toInt(), wide = false)
+        assembler.arithmeticImmediate(CMP_EXTENSION, Location.Register(RCX), (RV_TYPE_ARRAY - RV_TYPE_STRUCT).toInt(), wide = false)
+        assembler.jumpIf(Condition.ABOVE, other)
+        // A dedicated array is far past the last page.
+        assembler.op(SHIFT_IMMEDIATE, SHR, Location.Register(RAX), wide = true)
+        assembler.byte(RV_SHIFT_BITS + HeapSharing.PAGE_SHIFT)
+        assembler.op(CMP, RAX, context(NativeAbi.PAGE_COUNT), wide = true)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, unknown)
+        assembler.load(RCX, context(NativeAbi.PAGE_TYPES))
+        assembler.load(RAX, Location.Memory(RCX, 0, index = RAX, scale = WORD_SHIFT))
+        assembler.op(CMP, RAX, context(NativeAbi.TYPE_COUNT), wide = true)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, unknown)
+        assembler.load(RCX, context(NativeAbi.TYPE_TESTS))
+        assembler.load(RCX, Location.Memory(RCX, test * WORD_BYTES))
+        assembler.op(MOVE_BYTE, RAX, Location.Memory(RCX, 0, index = RAX), map = X64Assembler.MAP_0F)
+        branchOnResult(NativeAbi.TEST_HOLDS, holds = true, holds)
+        if (fails !== unknown) branchOnResult(NativeAbi.TEST_FAILS, holds = true, fails)
+        assembler.jump(unknown)
+        aside(other) {
+            branchOnTag(reference, RV_TYPE_NULL.toInt(), holds = true, if (nullable) holds else fails)
+            assembler.jump(unknown)
+        }
+    }
+
+    override fun loadPacked(
+        register: Int,
+        from: Location.Memory,
+        packed: PackedType,
+        signed: Boolean,
+    ) {
+        val opcode = when (packed) {
+            PackedType.I8 -> if (signed) MOVE_SIGNED_BYTE else MOVE_BYTE
+            PackedType.I16 -> if (signed) MOVE_SIGNED_HALF else MOVE_HALF
+        }
+        assembler.op(opcode, register, from, map = X64Assembler.MAP_0F)
+    }
+
+    override fun callHelper(
+        operation: Int,
+        failed: Label,
+    ) {
         val (block, request, values) = convention.arguments
         assembler.load(block, Location.Register(RBX))
         assembler.movImmediate(request, operation.toLong())
         assembler.load(values, Location.Register(RSP))
         assembler.callOut(convention, context(NativeAbi.HELPER))
         assembler.op(TEST, RAX, Location.Register(RAX))
-        assembler.jumpIf(Condition.NOT_EQUAL, trap(NativeAbi.PENDING_EXCEPTION))
+        assembler.jumpIf(Condition.NOT_EQUAL, failed)
     }
 
     override fun lowerNumeric(form: NumericForm) = lowerForm(form)
@@ -291,6 +484,18 @@ internal class X64FunctionLowerer(
     private companion object {
         const val PAGE_SHIFT = 16
         const val TABLE_ELEMENT_SHIFT = 4
+
+        const val DEDICATED_ARRAY_SHIFT = 4
+        const val DEDICATED_BIT = RV_SHIFT_BITS + 30
+
+        const val TEST_BIT = 0xBA
+        const val TEST_BIT_EXTENSION = 4
+        const val COMPARE_AL = 0x3C
+
+        const val MOVE_BYTE = 0xB6
+        const val MOVE_HALF = 0xB7
+        const val MOVE_SIGNED_BYTE = 0xBE
+        const val MOVE_SIGNED_HALF = 0xBF
         const val STACK_PAGE = 4096
 
         // Less than a page by more than a function touches on its own: what it saves, and the return address of what it calls.

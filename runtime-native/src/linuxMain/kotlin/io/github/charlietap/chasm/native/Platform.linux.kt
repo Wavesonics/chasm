@@ -2,6 +2,7 @@ package io.github.charlietap.chasm.native
 
 import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
+import io.github.charlietap.chasm.gc.HeapWords
 import io.github.charlietap.chasm.memory.GuardedLinearMemory
 import io.github.charlietap.chasm.memory.nativeMemoryAddress
 import io.github.charlietap.chasm.runtime.memory.LinearMemory
@@ -10,6 +11,7 @@ import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
@@ -22,6 +24,7 @@ import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.toLong
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.calloc
 import platform.posix.dlsym
@@ -90,6 +93,8 @@ internal actual fun enter(
 ): Int = checkNotNull(entry.toCPointer<CFunction<(Long, Long, Long, Long, Long) -> Int>>())(context, code, values, parameterCount, resultCount)
 
 internal actual fun readWord(address: Long): Long = checkNotNull(address.toCPointer<LongVar>()).pointed.value
+
+internal actual fun addressOf(words: HeapWords): Long = if (words.size == 0) 0L else words.usePinned { pinned -> pinned.addressOf(0).toLong() }
 
 internal actual fun writeWord(
     address: Long,

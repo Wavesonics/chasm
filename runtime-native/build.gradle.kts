@@ -72,6 +72,7 @@ kotlin {
 
                 implementation(projects.ast)
                 implementation(projects.cir)
+                implementation(projects.compiler.backendAnalysis)
                 implementation(projects.compiler.backendNative)
                 implementation(projects.compiler.frontend)
                 implementation(projects.decoder)
@@ -81,8 +82,12 @@ kotlin {
                 implementation(projects.memory)
                 implementation(projects.module)
                 implementation(projects.moduleDeclarations)
+                implementation(projects.gc)
                 implementation(projects.runtime.core)
+                implementation(projects.runtime.operations)
                 implementation(projects.runtime.resources)
+                implementation(projects.runtime.type)
+                implementation(projects.runtime.value)
                 implementation(projects.typeSystem)
                 implementation(libs.result)
             }

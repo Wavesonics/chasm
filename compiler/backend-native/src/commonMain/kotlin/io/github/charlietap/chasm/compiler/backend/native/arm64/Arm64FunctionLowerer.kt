@@ -1,5 +1,6 @@
 package io.github.charlietap.chasm.compiler.backend.native.arm64
 
+import io.github.charlietap.chasm.cir.PackedType
 import io.github.charlietap.chasm.compiler.backend.analysis.form.BulkMemory
 import io.github.charlietap.chasm.compiler.backend.analysis.form.ConditionForm
 import io.github.charlietap.chasm.compiler.backend.analysis.form.MemoryAccess
@@ -15,7 +16,9 @@ import io.github.charlietap.chasm.compiler.backend.native.Location
 import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
 import io.github.charlietap.chasm.compiler.backend.native.SlotAllocation
 import io.github.charlietap.chasm.compiler.backend.native.WORD_BYTES
+import io.github.charlietap.chasm.compiler.backend.native.WORD_SHIFT
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.ADD
+import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.AND
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD_BYTE
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD_HALF
@@ -25,13 +28,21 @@ import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.C
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD_SIGNED_HALF_NARROW
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD_SIGNED_WORD
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.LOAD_WORD
+import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.ROTATE_RIGHT
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.SHIFT_RIGHT
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.STORE
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.STORE_BYTE
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.STORE_HALF
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.STORE_WORD
+import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.SUBTRACT
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.SUBTRACT_SETTING_FLAGS
 import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Assembler.Companion.TEST
+import io.github.charlietap.chasm.gc.HeapSharing
+import io.github.charlietap.chasm.runtime.encoder.RV_SHIFT_BITS
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_ARRAY
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_MASK
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_NULL
+import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_STRUCT
 
 /** Uses X0 to X2 and the first two float registers as scratch. */
 internal class Arm64FunctionLowerer(
@@ -61,7 +72,7 @@ internal class Arm64FunctionLowerer(
         assembler.store(Location.Memory(SP, WORD_BYTES), LINK)
     }
 
-    override fun leaveFrame(
+    override fun releaseFrame(
         saved: List<Int>,
         frameBytes: Int,
     ) {
@@ -69,7 +80,6 @@ internal class Arm64FunctionLowerer(
         saved.forEachIndexed { index, register -> assembler.load(register, Location.Memory(SP, frameBytes + index * WORD_BYTES)) }
         assembler.load(LINK, Location.Memory(SP, whole - WORD_BYTES))
         assembler.addImmediate(SP, SP, whole.toLong())
-        assembler.ret()
     }
 
     /** The register that holds [operand], which is [scratch] unless its slot has one. */
@@ -145,7 +155,7 @@ internal class Arm64FunctionLowerer(
         assembler.jumpTo(X0)
     }
 
-    override fun callTableElement(
+    override fun findTableElement(
         element: Operand,
         type: Int,
         otherwise: Label,
@@ -160,16 +170,198 @@ internal class Arm64FunctionLowerer(
         assembler.compareImmediate(X1, type.toLong(), wide = true)
         assembler.jumpIf(Condition.NOT_EQUAL, otherwise)
         assembler.load(X0, Location.Memory(X0, 0))
-        assembler.callAt(X0)
     }
 
-    override fun callHelper(operation: Int) {
+    override fun findFunction(
+        reference: Operand,
+        otherwise: Label,
+    ) {
+        load(X0, reference, wide = true)
+        assembler.load(X1, context(NativeAbi.FIRST_FUNCTION))
+        assembler.operate(SUBTRACT, X0, X0, X1)
+        // Leaves the function's place in the module, or far more if the low byte says it is not a function.
+        assembler.shiftImmediate(ROTATE_RIGHT, X0, X0, RV_SHIFT_BITS, wide = true)
+        assembler.load(X1, context(NativeAbi.FUNCTION_COUNT))
+        assembler.compare(X0, X1)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
+        assembler.load(X1, context(NativeAbi.FUNCTIONS))
+        assembler.load(X0, Location.Memory(X1, 0, index = X0, scale = WORD_SHIFT))
+    }
+
+    override fun callAddress() = assembler.callAt(X0)
+
+    override fun jumpToAddress() = assembler.jumpTo(X0)
+
+    override fun branchOnTag(
+        reference: Operand,
+        tag: Int,
+        holds: Boolean,
+        target: Label,
+    ) {
+        assembler.logicalImmediate(AND, X0, register(reference, X0, wide = false), RV_TYPE_MASK, wide = false)
+        branchOnResult(tag, holds, target)
+    }
+
+    override fun branchOnResult(
+        value: Int,
+        holds: Boolean,
+        target: Label,
+    ) {
+        assembler.compareImmediate(X0, value.toLong(), wide = false)
+        assembler.jumpIf(if (holds) Condition.EQUAL else Condition.NOT_EQUAL, target)
+    }
+
+    override fun fieldOfResult(
+        field: Int,
+        otherwise: Label,
+    ): Location.Memory {
+        requireTag(RV_TYPE_STRUCT, otherwise)
+        scaleAddress()
+        return Location.Memory(X0, field * WORD_BYTES)
+    }
+
+    override fun elementOf(
+        array: Operand,
+        index: Operand,
+        otherwise: Label,
+    ): Location.Memory {
+        val dedicated = Label()
+        val found = Label()
+        loadArray(array, dedicated, otherwise)
+        assembler.load(X1, Location.Memory(X0, 0), wide = false)
+        assembler.place(found)
+        load(X2, index, wide = false)
+        assembler.compare(X2, X1, wide = false)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, otherwise)
+        // Not left to the access, as a narrow one cannot scale by a word.
+        assembler.operate(ADD, X0, X0, X2, shift = WORD_SHIFT)
+        aside(dedicated) {
+            findDedicatedArray()
+            assembler.load(X1, Location.Memory(X0, WORD_BYTES), wide = false)
+            assembler.load(X0, Location.Memory(X0, 0))
+            assembler.jump(found)
+        }
+        return Location.Memory(X0, WORD_BYTES)
+    }
+
+    override fun loadArrayLength(
+        array: Operand,
+        otherwise: Label,
+    ) {
+        val dedicated = Label()
+        val found = Label()
+        loadArray(array, dedicated, otherwise)
+        assembler.load(X0, Location.Memory(X0, 0))
+        assembler.place(found)
+        aside(dedicated) {
+            findDedicatedArray()
+            assembler.load(X0, Location.Memory(X0, WORD_BYTES))
+            assembler.jump(found)
+        }
+    }
+
+    /** Leaves the address of [array] in X0, or only the reference if it jumps to [dedicated]. */
+    private fun loadArray(
+        array: Operand,
+        dedicated: Label,
+        otherwise: Label,
+    ) {
+        load(X0, array, wide = true)
+        requireTag(RV_TYPE_ARRAY, otherwise)
+        assembler.logicalImmediate(TEST, ZERO, X0, HeapSharing.DEDICATED_ADDRESS_BIT.toLong() shl RV_SHIFT_BITS, wide = true)
+        assembler.jumpIf(Condition.NOT_EQUAL, dedicated)
+        scaleAddress()
+    }
+
+    private fun requireTag(
+        tag: Long,
+        otherwise: Label,
+    ) {
+        assembler.logicalImmediate(AND, X1, X0, RV_TYPE_MASK, wide = false)
+        assembler.compareImmediate(X1, tag, wide = false)
+        assembler.jumpIf(Condition.NOT_EQUAL, otherwise)
+    }
+
+    /** Turns the reference in X0 into its object's address. The tag is too small to matter. */
+    private fun scaleAddress() {
+        assembler.load(X1, context(NativeAbi.HEAP))
+        assembler.shiftImmediate(SHIFT_RIGHT, X0, X0, RV_SHIFT_BITS - WORD_SHIFT, wide = true)
+        assembler.operate(ADD, X0, X1, X0)
+    }
+
+    /** Turns the reference in X0 into the address of its array's entry in [NativeAbi.DEDICATED_ARRAYS]. */
+    private fun findDedicatedArray() {
+        assembler.shiftImmediate(SHIFT_RIGHT, X0, X0, RV_SHIFT_BITS, wide = true)
+        assembler.logicalImmediate(AND, X0, X0, HeapSharing.DEDICATED_ADDRESS_BIT - 1L, wide = false)
+        assembler.load(X1, context(NativeAbi.DEDICATED_ARRAYS))
+        assembler.operate(ADD, X0, X1, X0, shift = DEDICATED_ARRAY_SHIFT)
+    }
+
+    override fun storeObjectWord(
+        to: Location.Memory,
+        value: Operand,
+    ) = assembler.store(to, register(value, X1, wide = true))
+
+    override fun testObject(
+        reference: Operand,
+        test: Int,
+        nullable: Boolean,
+        holds: Label,
+        fails: Label,
+        unknown: Label,
+    ) {
+        val other = Label()
+        val held = register(reference, X0, wide = true)
+        assembler.logicalImmediate(AND, X1, held, RV_TYPE_MASK, wide = false)
+        assembler.addImmediate(X1, X1, -RV_TYPE_STRUCT, wide = false)
+        assembler.compareImmediate(X1, RV_TYPE_ARRAY - RV_TYPE_STRUCT, wide = false)
+        assembler.jumpIf(Condition.ABOVE, other)
+        // A dedicated array is far past the last page.
+        assembler.shiftImmediate(SHIFT_RIGHT, X0, held, RV_SHIFT_BITS + HeapSharing.PAGE_SHIFT, wide = true)
+        assembler.load(X1, context(NativeAbi.PAGE_COUNT))
+        assembler.compare(X0, X1)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, unknown)
+        assembler.load(X1, context(NativeAbi.PAGE_TYPES))
+        assembler.load(X0, Location.Memory(X1, 0, index = X0, scale = WORD_SHIFT))
+        assembler.load(X1, context(NativeAbi.TYPE_COUNT))
+        assembler.compare(X0, X1)
+        assembler.jumpIf(Condition.ABOVE_OR_EQUAL, unknown)
+        assembler.load(X1, context(NativeAbi.TYPE_TESTS))
+        assembler.load(X1, Location.Memory(X1, test * WORD_BYTES))
+        assembler.load(LOAD_BYTE, X0, Location.Memory(X1, 0, index = X0))
+        branchOnResult(NativeAbi.TEST_HOLDS, holds = true, holds)
+        if (fails !== unknown) branchOnResult(NativeAbi.TEST_FAILS, holds = true, fails)
+        assembler.jump(unknown)
+        aside(other) {
+            branchOnTag(reference, RV_TYPE_NULL.toInt(), holds = true, if (nullable) holds else fails)
+            assembler.jump(unknown)
+        }
+    }
+
+    override fun loadPacked(
+        register: Int,
+        from: Location.Memory,
+        packed: PackedType,
+        signed: Boolean,
+    ) {
+        val instruction = when (packed) {
+            PackedType.I8 -> if (signed) LOAD_SIGNED_BYTE_NARROW else LOAD_BYTE
+            PackedType.I16 -> if (signed) LOAD_SIGNED_HALF_NARROW else LOAD_HALF
+        }
+        assembler.load(instruction, register, from)
+    }
+
+    override fun callHelper(
+        operation: Int,
+        failed: Label,
+    ) {
         assembler.move(X0, CONTEXT)
         assembler.movImmediate(X1, operation.toLong())
         assembler.addImmediate(X2, SP, 0)
         callOut(NativeAbi.HELPER)
-        assembler.jumpIfZero(X0, zero = false, wide = false, trap(NativeAbi.PENDING_EXCEPTION))
+        // Even if it failed, as a handler can go on from there.
         assembler.load(MEMORY_BYTES, context(NativeAbi.MEMORY_BYTES))
+        assembler.jumpIfZero(X0, zero = false, wide = false, failed)
     }
 
     private fun callOut(function: Int) {
@@ -284,5 +476,6 @@ internal class Arm64FunctionLowerer(
     private companion object {
         const val PAGE_SHIFT = 16
         const val TABLE_ELEMENT_SHIFT = 4
+        const val DEDICATED_ARRAY_SHIFT = 4
     }
 }
