@@ -168,17 +168,15 @@ as the JVM backend does. That is the largest single piece of remaining work.
 
 ## Could a GraalVM image run the same code?
 
-Yes, for a small module: a GraalVM CE 25.0.5.1 image on Linux x64 ran `ForeignCallTest`'s module, compiling it at run time
-and calling it both ways. Harper and the full runtime have not been tried there. The order of work is now in
-[NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
+Yes. The spike ran one small module in a GraalVM CE 25.0.5.1 image on Linux x64. Since then Harper has run in Hammer's own
+image: see milestone 2 of [NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
 
 - From GraalVM 25, FFM is on by default in native images on Linux x64 and aarch64, Windows x64 and macOS aarch64, but
   [every signature must be registered when the image is built](https://www.graalvm.org/jdk25/reference-manual/native-image/native-code-interoperability/ffm-api/).
   This needs a fixed handful whatever the plugin: `mmap`, `mprotect`, `munmap`, the entry and the helper.
 - macOS x64 is not on that list and would keep the interpreter.
-- What `NativeModule` does in about 250 lines has to be written again for the JVM, over FFM. The compiler is already
-  common code. Chasm's JVM memory is a direct buffer whose address can be taken.
-- The library targets Java 17, so this would be a module of its own that needs Java 22 or later.
+- `NativeModule` and the compiler are common code. Chasm's JVM memory is a direct buffer whose address can be taken.
+- The rest of the library targets Java 17; `runtime-native` needs Java 22 or later.
 - An exception that escapes an upcall ends the process, so the helper must catch everything, as the native one does.
 
 ## Remaining work
@@ -192,5 +190,5 @@ Supported CPUs also need deciding: the code assumes x86-64-v2 (SSE4.1 and POPCNT
 Continue with the Kotlin backend, on `linuxX64` first, behind a setting, for Rust plugins. The measured gain is already
 large enough that a better optimiser is not worth a dependency, and an unsupported module only loses speed.
 
-GraalVM is the native host Hammer will ship, so its runtime comes next, before aarch64. Reconsider Wasmtime if it proves too
-slow, or if fuzzing turns up escapes faster than they can be fixed.
+GraalVM is the native host Hammer will ship, and its runtime is fast enough there. Reconsider Wasmtime if fuzzing turns up
+escapes faster than they can be fixed.

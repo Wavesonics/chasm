@@ -16,8 +16,8 @@ settings, with the same output as the interpreter, and anything unsupported stil
 3. **Three targets need one lowering.** The spike writes x86_64 directly from about 200 places. Copying that for arm64 would
    mean writing GC twice, so the split comes before both.
 4. **GraalVM is the host that ships, on every platform** (decided 2026-12-30). Hammer's Kotlin/Native UI is not planned
-   for. So the runtime over FFM is the product, and comes as early as it can. `runtime-native` stays as the quickest way
-   to test generated code, on Linux x64 and emulated arm64, and is not ported to Windows or macOS.
+   for. So the JVM target of `runtime-native`, over FFM, is the product. Its Kotlin/Native target shares nearly all
+   the code and stays as the quickest way to test, on Linux x64 and emulated arm64. It is not ported to Windows or macOS.
 5. **Arm64 can be developed on the Linux PC.** Kotlin's toolchain includes an arm64 emulator, checked to work here.
    Windows and macOS need real machines or CI.
 
@@ -46,33 +46,46 @@ scenes and 85,000 words, and 12 paragraphs for Harper. Later calls, interpreted 
 | plaintext | 0.12 s | 0.03 s |
 
 Outputs are the same both ways. LanguageTool compiles, but needs a network, so it is not run. encyclopedia-import has no build
-here. The larger Kotlin plugins make 87,000 to 141,000 host calls each, which milestone 2 should measure through FFM.
+here. The larger Kotlin plugins make 87,000 to 141,000 host calls each, which cost little through FFM (milestone 2).
 
 **Decided:** milestone 6 is worth it only for reading-level and ao3 on long projects, so it stays last.
 
 ### 1. Interrupts (done 2026-12-30)
 
 An interruptible store's `Interrupt` has a signal, one native word that follows `requested`. A checkpoint compares it with
-zero and traps with `Interrupted`. It costs 2 to 3% on Harper. The JVM runtime needs its own signal, in milestone 2.
+zero and traps with `Interrupted`. It costs 2 to 3% on Harper. The JVM runtime shares it.
 
 `runtime-native` now also runs the integration tests that every engine shares, 93 of them. Two are excluded: machine code
 does not record which functions were running, so a trap reports only the outermost one. That needs return addresses to be
 mapped to functions, and belongs with milestone 3.
 
-### 2. GraalVM image on Linux
+### 2. GraalVM image on Linux (done 2026-12-30)
 
-Already shown (2026-12-30, GraalVM CE 25.0.5.1, Linux x64): an image compiled a small module at run time, mapped the code
-and ran it, including a memory trap and a call back into Kotlin. It needs three downcall and one upcall signature
-registered. Not yet tried: Harper, the full runtime, Hammer's own image.
+`runtime-native` has a JVM target (Java 22 or later). Only mapping code, calling it, being called by it, and reading native
+memory differ between the hosts; the rest is one copy, so there is no separate `runtime-ffm` module. On a JVM it passes the
+spec, integration and comparison tests with the same 1,614 modules compiled, registers on and off. On anything but Linux
+x86_64 it reports the machine as unsupported, and modules are interpreted.
 
-- A `runtime-ffm` module (Java 22 or later) doing what `runtime-native` does: map, enter, helper, table mirror.
-- Fixed registration metadata for its few signatures, shipped in the jar.
-- Run the spec suite through it on a JVM, then build Hammer's image with it and run Harper there.
-- Measure what a host call costs through FFM, as plugins make many.
+Harper in Hammer's own image, through Hammer's `ExtismPlugin`, checking the 12 paragraphs (GraalVM CE 25.0.5.1, Ryzen 9 7950X):
 
-**Decides:** whether this is fast enough in Hammer's image. If not, stop here and evaluate Wasmtime, called through FFM.
+| | Interpreted | Compiled |
+| --- | --- | --- |
+| Load, compiling included | 0.3-0.5 s | 0.9 s |
+| First check | 14.0-14.1 s | 0.9 s |
+| Later checks | 0.56-0.58 s | 0.036-0.038 s |
 
-**After this,** Harper runs as machine code in the Linux image.
+The benchmark in an image of its own repeats every call about as fast as Kotlin/Native does. plaintext makes 139,000 host calls in
+24 to 30 ms, all included.
+
+- **Calls are cheap only if the image initializes `ForeignCalls` at build time.** Entering code takes 2 ns, and 3,700 ns
+  otherwise. The jar's `native-image.properties` asks for that, and its `reachability-metadata.json` registers four
+  downcalls and one upcall. A call back into Kotlin takes 17 ns.
+- **The first long check is slower in an image:** 5.1 s against 4.2 s for 300 paragraphs. Later checks take 2.6 s on both. No
+  garbage was collected and the runtime's helpers took 7 ms, so the time goes in the machine code. The cause is not known.
+- Hammer needs a `ModuleCompiler` of about 10 lines, and Chasm built from this branch. It was tried in a clone, with an entry point
+  that only runs the plugin: the app's window was not opened, and the image was not packaged.
+
+**Decided:** fast enough, so Wasmtime is not needed.
 
 ### 3. Safety net
 
@@ -82,6 +95,8 @@ Before more targets, because every later milestone relies on it.
 - A differential fuzzer: generated modules run interpreted and compiled, comparing results, memory, globals and traps.
   It runs for a short fixed time in the test suite, and longer by hand.
 - The thread's real stack limit in place of an assumed one.
+- Linear memory on the JVM is a file mapping in the temporary directory. If that fills up, touching a new page raises SIGBUS,
+  which would probably end the process from machine code. Not tried.
 - A check for the CPU features the code needs, and a switch that turns compilation off.
 
 ### 4. One lowering, then Windows x64
@@ -92,7 +107,7 @@ Before more targets, because every later milestone relies on it.
   other argument registers, 32 bytes of shadow space, and RSI and RDI saved. Calls between generated functions keep their
   own convention.
 - Touch each page of a frame over 4 KB in order, as Windows commits stack one page at a time.
-- `runtime-ffm` maps code with `VirtualAlloc` and `VirtualProtect`.
+- The JVM target of `runtime-native` maps code with `VirtualAlloc` and `VirtualProtect`.
 
 **Tests:** the suite and the plugin comparison on a JVM on Windows, then Harper in the Windows image and an MSIX build.
 
@@ -104,7 +119,7 @@ Before more targets, because every later milestone relies on it.
   instruction cache must be flushed.
 - **macOS:** `MAP_JIT`, `pthread_jit_write_protect_np` around writes, `sys_icache_invalidate`, 16 KB pages, and x18 left
   alone. The host app needs the `allow-jit` entitlement.
-- These go in `runtime-ffm`. The writing and flushing must happen on one thread with no JVM code between, so may need a
+- These go in the JVM target of `runtime-native`. The writing and flushing must happen on one thread with no JVM code between, so may need a
   small precompiled function.
 
 **Tests:** the emulated suite on every change; the suite, plugins and benchmarks on a JVM on a real Mac; one signed, notarised build
