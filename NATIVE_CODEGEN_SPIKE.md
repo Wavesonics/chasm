@@ -50,7 +50,7 @@ dropped, because CIR keeps them outside the instruction stream.
 
 | Module | |
 | --- | --- |
-| `compiler/backend-native` | Common Kotlin. CIR to position independent x86_64 bytes, for the System V calling convention |
+| `compiler/backend-native` | Common Kotlin. CIR to position independent x86_64 bytes, for the System V or Windows calling convention |
 | `runtime-native` | `linuxX64`. Maps the code, binds it to an instance, `compile` and `instance`, tests, benchmark |
 
 It reuses CIR, `backend-analysis` (whose "forms" reduce about 700 opcodes to a handful of shapes) and the
@@ -123,8 +123,8 @@ time and calls its output through FFM from Java 25, which supports the GraalVM h
   [`pthread_jit_write_protect_np`](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
   around writes. An Apple engineer on the developer forums says the Mac App Store does
   not restrict JIT; confirm that before relying on it.
-- **Windows:** needs `VirtualAlloc` and `VirtualProtect`, the Windows x64 calling convention at the entry and helper, and
-  stack probes. [Arbitrary Code Guard](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy)
+- **Windows:** written but never run there: `VirtualAlloc` and `VirtualProtect`, the Windows x64 calling convention at the
+  entry and helper, and stack probes. [Arbitrary Code Guard](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy)
   blocks it only in processes that opt in. For MSIX, whether a full trust app needs the
   [`codeGeneration`](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
   capability is unclear and must be tried.

@@ -61,8 +61,8 @@ zero and traps with `Interrupted`. It costs 2 to 3% on Harper. The JVM runtime s
 
 `runtime-native` has a JVM target (Java 22 or later). Only mapping code, calling it, being called by it, and reading native
 memory differ between the hosts; the rest is one copy, so there is no separate `runtime-ffm` module. On a JVM it passes the
-spec, integration and comparison tests with the same 1,614 modules compiled, registers on and off. On anything but Linux
-x86_64 it reports the machine as unsupported, and modules are interpreted.
+spec, integration and comparison tests with the same 1,614 modules compiled, registers on and off. On anything but x86_64
+Linux and Windows it reports the machine as unsupported, and modules are interpreted.
 
 Harper in Hammer's own image, through Hammer's `ExtismPlugin`, checking the 12 paragraphs (GraalVM CE 25.0.5.1, Ryzen 9 7950X):
 
@@ -110,17 +110,25 @@ That is fixed. A separate stress test found that code entered from virtual threa
 a module imports is still a file mapping in the temporary directory, and if that fills up, touching a new page would probably
 end the process. Not tried.
 
-### 4. One lowering, then Windows x64
+### 4. One lowering, then Windows x64 (code done 2026-12-31, not yet run on Windows)
 
-- Split `backend-x64` into a shared `backend-native` (lowering, slot allocation, frame layout, `NativeAbi`) over a small
-  set of machine operations, with x86_64 as the first implementation. Output must be byte-identical before and after.
-- **Windows:** the Windows convention at the four places that touch C (entry, helper, `memmove`, `memset`), which means
-  other argument registers, 32 bytes of shadow space, and RSI and RDI saved. Calls between generated functions keep their
-  own convention.
-- Touch each page of a frame over 4 KB in order, as Windows commits stack one page at a time.
-- The JVM target of `runtime-native` maps code with `VirtualAlloc` and `VirtualProtect`.
+- **The split.** `compiler/backend-native` has one `FunctionLowerer` for frames, slots, copies, traps, control flow and calls.
+  A `Machine` gives it registers, an entry stub and about 20 operations, and arm64 will be the next one. The x86_64 code for
+  Linux is byte-identical to before in 3,984 modules, each compiled with all 16 combinations of options.
+- **Windows convention.** `NativeTarget.X64_WINDOWS` differs where the code meets C: argument registers, 32 bytes of shadow
+  space, and RSI and RDI saved. A frame of nearly a page or more touches each of its pages in order.
+- **Windows system calls.** The JVM target of `runtime-native` maps code and guarded memories with `VirtualAlloc`, and reads the
+  stack's bounds with `GetCurrentThreadStackLimits`.
 
-**Tests:** the suite and the plugin comparison on a JVM on Windows, then Harper in the Windows image and an MSIX build.
+**Tested on Linux:** `WindowsConvention`, in the tests, puts a small function between the host and the code wherever they call
+each other, which translates between the conventions, overwrites what the callee may, and stops the process if RSI, RDI or
+the stack's alignment is wrong. `CHASM_NATIVE_CONVENTION=windows` runs the suite this way. It passes with registers on and off,
+with the same 1,614 modules compiled, and 25,000 fuzzed modules showed no difference. Leaving out the shadow space, the
+saved registers or a correct page touch each made it fail.
+
+**Still to do, on Windows:** the system calls and the growth of a real Windows stack have never run. Run the suite and the
+plugin comparison on a JVM, then Harper in the Windows image, and an MSIX build. The repository's Windows CI job runs only
+`mingwX64Test`, which does not include this backend, so CI needs a job for `:runtime-native:jvmTest`.
 
 ### 5. arm64, then macOS
 
