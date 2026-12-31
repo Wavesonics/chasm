@@ -9,7 +9,7 @@ package io.github.charlietap.chasm.compiler.backend.x64
 object NativeAbi {
 
     /** Bumped whenever the generated code or this contract changes, so cached code is never run against another version. */
-    const val VERSION = 1
+    const val VERSION = 2
 
     /** The first byte of memory 0, which must not move while the module is instantiated. */
     const val MEMORY_BASE = 0
@@ -47,8 +47,11 @@ object NativeAbi {
     /** How many more checkpoints metered code may pass. Below zero once it has run out. */
     const val FUEL = 11
 
+    /** The address of an int that is not zero once a call should stop, for code that checks for interrupts. */
+    const val INTERRUPT = 12
+
     /** Mirrors of the module's globals, the first at this index. */
-    const val GLOBALS = 12
+    const val GLOBALS = 13
 
     const val OK = 0
     const val UNREACHABLE = 1
@@ -62,6 +65,11 @@ object NativeAbi {
 
     /** The helper kept an exception to rethrow once the generated frames are gone. */
     const val PENDING_EXCEPTION = 8
+
+    const val INTERRUPTED = 9
+
+    /** How many of these codes there are. */
+    internal const val OUTCOMES = 10
 
     /** Helper operations. Zero and above call the function of that index. */
     const val MEMORY_GROW = -1

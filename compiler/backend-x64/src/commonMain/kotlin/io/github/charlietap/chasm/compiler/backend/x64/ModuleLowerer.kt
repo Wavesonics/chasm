@@ -56,6 +56,8 @@ class LoweringOptions(
     val allocateRegisters: Boolean = true,
     /** Takes a unit of [NativeAbi.FUEL] at every function entry and loop iteration. */
     val meterFuel: Boolean = false,
+    /** Reads [NativeAbi.INTERRUPT] at every function entry and loop iteration, before taking fuel. */
+    val interruptible: Boolean = false,
 )
 
 private const val FUNCTION_ALIGNMENT = 16

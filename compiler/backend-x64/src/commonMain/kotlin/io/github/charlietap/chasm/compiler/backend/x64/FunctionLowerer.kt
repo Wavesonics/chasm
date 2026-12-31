@@ -54,7 +54,7 @@ internal class FunctionLowerer(
     private val parameters = facts.type.params.types
     private val results = facts.type.results.types
     private val positions = Array(forms.size + 1) { Label() }
-    private val traps = arrayOfNulls<Label>(NativeAbi.PENDING_EXCEPTION)
+    private val traps = arrayOfNulls<Label>(NativeAbi.OUTCOMES)
     private val jumpTables = ArrayList<Pair<Label, IntArray>>()
 
     private val leaf = (0 until forms.size).none { position -> forms.instruction(position).leavesFunction() }
@@ -351,11 +351,20 @@ internal class FunctionLowerer(
             is AdminInstruction.JumpIfCondition -> branch(instruction.condition, holds = true, positions[instruction.target.index])
             is AdminInstruction.JumpIfConditionMismatch -> branch(instruction.condition, holds = false, positions[instruction.target.index])
             is AdminInstruction.JumpTableS -> jumpTable(instruction)
-            AdminInstruction.Checkpoint -> if (options.meterFuel) {
-                assembler.arithmeticImmediate(SUB_EXTENSION, context(NativeAbi.FUEL), 1, wide = true)
-                assembler.jumpIf(Condition.BELOW, trap(NativeAbi.FUEL_EXHAUSTED))
-            }
+            AdminInstruction.Checkpoint -> checkpoint()
             else -> unsupported(instruction)
+        }
+    }
+
+    private fun checkpoint() {
+        if (options.interruptible) {
+            assembler.load(RAX, context(NativeAbi.INTERRUPT), wide = true)
+            assembler.arithmeticImmediate(CMP_EXTENSION, Location.Memory(RAX, 0), 0, wide = false)
+            assembler.jumpIf(Condition.NOT_EQUAL, trap(NativeAbi.INTERRUPTED))
+        }
+        if (options.meterFuel) {
+            assembler.arithmeticImmediate(SUB_EXTENSION, context(NativeAbi.FUEL), 1, wide = true)
+            assembler.jumpIf(Condition.BELOW, trap(NativeAbi.FUEL_EXHAUSTED))
         }
     }
 

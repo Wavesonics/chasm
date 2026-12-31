@@ -4,6 +4,7 @@ import com.goncalossilva.resources.Resource
 import io.github.charlietap.chasm.config.StoreConfig
 import io.github.charlietap.chasm.embedding.addFuel
 import io.github.charlietap.chasm.embedding.dsl.imports
+import io.github.charlietap.chasm.embedding.interrupt
 import io.github.charlietap.chasm.embedding.invoke
 import io.github.charlietap.chasm.embedding.module
 import io.github.charlietap.chasm.embedding.remainingFuel
@@ -24,6 +25,10 @@ import io.github.charlietap.chasm.runtime.value.NumberValue.F32
 import io.github.charlietap.chasm.runtime.value.NumberValue.F64
 import io.github.charlietap.chasm.runtime.value.NumberValue.I32
 import io.github.charlietap.chasm.runtime.value.NumberValue.I64
+import platform.posix.usleep
+import kotlin.native.concurrent.Future
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -63,29 +68,35 @@ class NativeInstanceTest {
 
     private fun subjects(
         config: StoreConfig = StoreConfig(),
-        onFallback: (Map<String, Int>) -> Unit = { reasons -> error("fell back: $reasons") },
     ): List<Subject> = listOf(null, false, true).map { allocateRegisters ->
-        val subject = Subject(store(config), Host())
-        val imports = imports(subject.store) {
-            function {
-                moduleName = "env"
-                entityName = "host"
-                type {
-                    params { i32() }
-                    results { i32() }
-                }
-                reference { parameters, results ->
-                    subject.host.tableBody?.invoke(contextOf<HostResources>().table(0))
-                    results.writeI32(0, subject.host.body(parameters.readI32(0)))
-                }
+        Subject(store(config), Host()).apply {
+            instance = if (allocateRegisters == null) {
+                interpretedInstance(store, module, imports()).expect("instantiation failed")
+            } else {
+                compiled(allocateRegisters)
             }
         }
-        subject.instance = if (allocateRegisters == null) {
-            interpretedInstance(subject.store, module, imports)
-        } else {
-            instance(subject.store, module, imports, compilation = compile(module, allocateRegisters, config.meterFuel), onFallback = onFallback)
-        }.expect("instantiation failed")
-        subject
+    }
+
+    private fun Subject.compiled(allocateRegisters: Boolean = true): Instance {
+        val config = store.store.config
+        val compilation = compile(module, allocateRegisters, config.meterFuel, config.interruptible)
+        return instance(store, module, imports(), compilation = compilation) { reasons -> error("fell back: $reasons") }.expect("instantiation failed")
+    }
+
+    private fun Subject.imports() = imports(store) {
+        function {
+            moduleName = "env"
+            entityName = "host"
+            type {
+                params { i32() }
+                results { i32() }
+            }
+            reference { parameters, results ->
+                host.tableBody?.invoke(contextOf<HostResources>().table(0))
+                results.writeI32(0, host.body(parameters.readI32(0)))
+            }
+        }
     }
 
     @Test
@@ -215,9 +226,44 @@ class NativeInstanceTest {
     }
 
     @Test
-    fun `a store that allows interrupts is interpreted`() {
-        val reasons = ArrayList<Map<String, Int>>()
-        subjects(StoreConfig(interruptible = true)) { reasons += it }
-        assertEquals(2, reasons.size)
+    fun `another thread can stop a loop`() {
+        for (metered in listOf(false, true)) {
+            subjects(StoreConfig(meterFuel = metered, interruptible = true)).forEach { subject ->
+                if (metered) addFuel(subject.store, Long.MAX_VALUE).expect("no fuel to add")
+                val worker = Worker.start()
+                var interrupting: Future<Boolean>? = null
+                subject.host.body = {
+                    interrupting = worker.execute(TransferMode.SAFE, { subject.store }) { store ->
+                        usleep(INTERRUPT_DELAY_MICROSECONDS)
+                        interrupt(store).expect("no interrupt")
+                    }
+                    0
+                }
+                val failure = assertIs<ChasmResult.Error<*>>(subject.call("spin_after_host"))
+                assertTrue("Interrupted" in failure.error.toString(), failure.error.toString())
+                assertEquals(true, interrupting?.result)
+                assertEquals(I32(10), subject.result("pick", I32(0)))
+                worker.requestTermination().result
+            }
+        }
+    }
+
+    @Test
+    fun `modules in one store stop together`() {
+        val store = store(StoreConfig(interruptible = true))
+        val inner = Subject(store, Host())
+        val outer = Subject(store, Host())
+        for (subject in listOf(inner, outer)) subject.instance = subject.compiled()
+        outer.host.body = {
+            interrupt(store).expect("no interrupt")
+            assertIs<ChasmResult.Error<*>>(inner.call("count", I32(1)))
+            0
+        }
+        assertIs<ChasmResult.Error<*>>(outer.call("spin_after_host"))
+        assertEquals(I32(1), inner.result("count", I32(1)))
+    }
+
+    private companion object {
+        const val INTERRUPT_DELAY_MICROSECONDS = 20_000u
     }
 }

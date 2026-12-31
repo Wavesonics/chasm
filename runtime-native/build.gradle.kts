@@ -27,6 +27,11 @@ val scriptRunner = tasks.register<Sync>("scriptRunner") {
     into(layout.buildDirectory.dir("generated/scriptRunner"))
 }
 
+// A few fixtures are in both of the test resource directories used below, with the same contents.
+tasks.withType<Copy>().configureEach {
+    if (name.endsWith("CopyResources")) duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 kotlin {
     linuxX64 {
         val main = compilations["main"]
@@ -79,6 +84,11 @@ kotlin {
         commonTest {
             kotlin.srcDir(scriptRunner)
             resources.srcDir(rootProject.layout.projectDirectory.dir("chasm/src/commonTest/resources"))
+
+            // The tests every engine runs.
+            kotlin.srcDir(rootProject.layout.projectDirectory.dir("test/integration/src/commonTest/kotlin"))
+            resources.srcDir(rootProject.layout.projectDirectory.dir("test/integration/src/commonTest/resources"))
+
             languageSettings.optIn("io.github.charlietap.chasm.ExperimentalChasmApi")
             dependencies {
                 implementation(projects.ast)
@@ -87,6 +97,7 @@ kotlin {
                 implementation(projects.decoder)
                 implementation(projects.runtime.core)
                 implementation(projects.typeSystem)
+                implementation(projects.test.fixture.typeSystem)
                 implementation(projects.runtime.address)
                 implementation(projects.runtime.value)
                 implementation(projects.validator)

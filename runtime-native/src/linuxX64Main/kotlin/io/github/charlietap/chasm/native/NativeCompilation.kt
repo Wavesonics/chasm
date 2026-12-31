@@ -16,6 +16,7 @@ sealed interface NativeCompilation {
     class Compiled internal constructor(
         internal val code: NativeCode,
         val meterFuel: Boolean,
+        val interruptible: Boolean,
     ) : NativeCompilation {
         internal val memory = ExecutableMemory(code.bytes)
 
@@ -29,18 +30,22 @@ sealed interface NativeCompilation {
     ) : NativeCompilation
 }
 
-/** Compiles every function of [module] to machine code, or none of them. Only a store that meters fuel can run code that does. */
+/**
+ * Compiles every function of [module] to machine code, or none of them. The code runs only in stores that meter fuel and
+ * allow interrupts as [meterFuel] and [interruptible] say.
+ */
 fun compile(
     module: Module,
     allocateRegisters: Boolean = true,
     meterFuel: Boolean = false,
+    interruptible: Boolean = false,
 ): NativeCompilation {
     val ast = module._module()
     val code = ModuleCompiler(ast, ast.typeResolver()).getOrElse { failure ->
         return NativeCompilation.Unsupported(mapOf(failure.toString() to 1), functions = 0)
     }
-    return when (val lowering = ModuleLowerer(ast, code, LoweringOptions(allocateRegisters, meterFuel))) {
-        is NativeLowering.Lowered -> NativeCompilation.Compiled(lowering.code, meterFuel)
+    return when (val lowering = ModuleLowerer(ast, code, LoweringOptions(allocateRegisters, meterFuel, interruptible))) {
+        is NativeLowering.Lowered -> NativeCompilation.Compiled(lowering.code, meterFuel, interruptible)
         is NativeLowering.Unsupported -> NativeCompilation.Unsupported(lowering.reasons, lowering.functions)
     }
 }

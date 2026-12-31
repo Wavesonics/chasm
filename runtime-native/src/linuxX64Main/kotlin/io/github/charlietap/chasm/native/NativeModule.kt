@@ -65,6 +65,7 @@ internal class NativeModule(
         block[NativeAbi.HELPER] = helper.toLong()
         block[NativeAbi.MEMMOVE] = librarySymbol("memmove")
         block[NativeAbi.MEMSET] = librarySymbol("memset")
+        block[NativeAbi.INTERRUPT] = if (compilation.interruptible) store.interrupt.nativeSignal().address else 0L
         block[NativeAbi.TABLE] = 0L
         block[NativeAbi.TABLE_SIZE] = 0L
         block[NativeAbi.STACK_LIMIT] = 0L
@@ -185,6 +186,7 @@ internal class NativeModule(
             NativeAbi.CONVERSION_FAILED -> InvocationException(InvocationError.ConvertOperationFailed)
             NativeAbi.CALL_STACK_EXHAUSTED -> InvocationException(InvocationError.CallStackExhausted)
             NativeAbi.FUEL_EXHAUSTED -> InvocationException(InvocationError.FuelExhausted)
+            NativeAbi.INTERRUPTED -> InvocationException(InvocationError.Interrupted)
             NativeAbi.PENDING_EXCEPTION -> checkNotNull(pending)
             else -> IllegalStateException("generated code returned $code")
         }
