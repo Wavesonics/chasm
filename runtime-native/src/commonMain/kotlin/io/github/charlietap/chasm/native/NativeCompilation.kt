@@ -6,7 +6,6 @@ import io.github.charlietap.chasm.compiler.backend.native.LoweringOptions
 import io.github.charlietap.chasm.compiler.backend.native.ModuleLowerer
 import io.github.charlietap.chasm.compiler.backend.native.NativeCode
 import io.github.charlietap.chasm.compiler.backend.native.NativeLowering
-import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.compiler.frontend.ModuleCompiler
 import io.github.charlietap.chasm.embedding.shapes.Module
 import io.github.charlietap.chasm.embedding.shapes._module
@@ -47,11 +46,12 @@ fun compile(
     traceable: Boolean = false,
 ): NativeCompilation {
     obstacle()?.let { reason -> return NativeCompilation.Unsupported(mapOf(reason to 1), functions = 0) }
+    val target = conventionBridge?.target ?: checkNotNull(hostTarget)
     val ast = module._module()
     val code = ModuleCompiler(ast, ast.typeResolver()).getOrElse { failure ->
         return NativeCompilation.Unsupported(mapOf(failure.toString() to 1), functions = 0)
     }
-    return when (val lowering = ModuleLowerer(ast, code, NativeTarget.X64_SYSTEM_V, LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable))) {
+    return when (val lowering = ModuleLowerer(ast, code, target, LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable))) {
         is NativeLowering.Lowered -> try {
             NativeCompilation.Compiled(lowering.code, meterFuel, interruptible, traceable, ExecutableMemory(lowering.code.bytes))
         } catch (failure: IllegalStateException) {

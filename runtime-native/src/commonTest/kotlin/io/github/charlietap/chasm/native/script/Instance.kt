@@ -10,6 +10,7 @@ import io.github.charlietap.chasm.embedding.shapes.Store
 import io.github.charlietap.chasm.native.NativeCompilation
 import io.github.charlietap.chasm.native.compile
 import io.github.charlietap.chasm.native.environmentVariable
+import io.github.charlietap.chasm.native.useRequestedConvention
 import io.github.charlietap.chasm.native.instance as nativeInstance
 
 /** Says how each module ran, so that a passing suite can be told from an idle backend. */
@@ -19,6 +20,7 @@ fun instance(
     imports: List<Import>,
     config: RuntimeConfig = RuntimeConfig(),
 ): ChasmResult<Instance, ChasmError.ExecutionError> {
+    useRequestedConvention()
     val compilation = compile(module, allocateRegisters = environmentVariable("CHASM_NATIVE_REGISTERS") != "0", traceable = config.debugInfo)
     println(
         when (compilation) {

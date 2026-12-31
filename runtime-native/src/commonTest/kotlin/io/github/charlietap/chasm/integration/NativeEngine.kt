@@ -10,9 +10,14 @@ import io.github.charlietap.chasm.embedding.shapes.Store
 import io.github.charlietap.chasm.embedding.shapes.flatMap
 import io.github.charlietap.chasm.embedding.validate
 import io.github.charlietap.chasm.native.instance
+import io.github.charlietap.chasm.native.useRequestedConvention
 
 /** Instantiates modules through this module, which leaves everything else to the interpreter's embedding functions. */
 class NativeEngine : Engine by Interpreter() {
+
+    init {
+        useRequestedConvention()
+    }
 
     override fun name(): String = NATIVE
 

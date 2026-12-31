@@ -2,6 +2,7 @@
 
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.ffm.ForeignCalls
 import io.github.charlietap.chasm.host.ByteBufferHostMemory
@@ -18,17 +19,13 @@ import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import java.lang.ref.Cleaner
 
-internal const val PROT_NONE = 0
-internal const val PROT_READ = 1
-internal const val PROT_WRITE = 2
-private const val PROT_EXEC = 4
-internal const val MAP_PRIVATE = 2
-internal const val MAP_ANONYMOUS = 0x20
-internal const val MAP_FAILED = -1L
+internal actual val hostName: String = "${System.getProperty("os.name")} ${System.getProperty("os.arch")}"
 
-internal actual val unsupportedHost: String? = run {
-    val host = "${System.getProperty("os.name")} ${System.getProperty("os.arch")}"
-    if (host == "Linux amd64") null else "machine code for $host"
+internal actual val hostTarget: NativeTarget? = when {
+    System.getProperty("os.arch") != "amd64" -> null
+    isWindows -> NativeTarget.X64_WINDOWS
+    System.getProperty("os.name") == "Linux" -> NativeTarget.X64_SYSTEM_V
+    else -> null
 }
 
 internal actual fun setting(name: String): String? = System.getProperty(name) ?: System.getenv(name.uppercase().replace('.', '_'))
@@ -64,10 +61,8 @@ internal actual val helperAddress: Long by lazy {
     Linker.nativeLinker().upcallStub(target, FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG), Arena.global()).address()
 }
 
-internal fun function(name: String): MemorySegment =
-    Linker.nativeLinker().defaultLookup().find(name).orElseThrow { IllegalStateException("$name not found") }
-
-internal actual fun librarySymbol(name: String): Long = function(name).address()
+internal actual fun librarySymbol(name: String): Long =
+    Linker.nativeLinker().defaultLookup().find(name).orElseThrow { IllegalStateException("$name not found") }.address()
 
 @OptIn(UnsafeHostApi::class)
 internal actual fun memoryAddress(memory: LinearMemory): Long =
@@ -104,16 +99,17 @@ internal actual class ExecutableMemory actual constructor(
     actual val address: Long
 
     init {
+        val system = operatingSystem
         val size = code.size.toLong()
-        val unmap = function("munmap")
-        val mapping = ForeignCalls.mmap(function("mmap"), size, PROT_READ or PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS)
-        check(mapping != MAP_FAILED) { "cannot map $size bytes for code" }
-        ForeignCalls.copy(code, mapping)
-        if (ForeignCalls.mprotect(function("mprotect"), mapping, size, PROT_READ or PROT_EXEC) != 0) {
-            ForeignCalls.munmap(unmap, mapping, size)
+        val mapping = system.reserve(size)
+        check(mapping != OperatingSystem.FAILED) { "cannot map $size bytes for code" }
+        val ready = system.commit(mapping, size).also { committed -> if (committed) ForeignCalls.copy(code, mapping) } &&
+            system.makeExecutable(mapping, size)
+        if (!ready) {
+            system.release(mapping, size)
             error("cannot make code executable")
         }
         address = mapping
-        cleaner.register(this) { ForeignCalls.munmap(unmap, mapping, size) }
+        cleaner.register(this) { system.release(mapping, size) }
     }
 }

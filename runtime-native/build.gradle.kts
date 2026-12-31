@@ -130,6 +130,7 @@ kotlin {
 
 tasks.named<Test>("jvmTest") {
     // The backend's code runs nowhere else.
-    enabled = System.getProperty("os.name") == "Linux" && System.getProperty("os.arch") == "amd64"
+    val system = System.getProperty("os.name")
+    enabled = System.getProperty("os.arch") == "amd64" && (system == "Linux" || system.startsWith("Windows"))
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }

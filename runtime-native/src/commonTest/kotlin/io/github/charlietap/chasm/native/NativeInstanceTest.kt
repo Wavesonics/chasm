@@ -40,6 +40,10 @@ import io.github.charlietap.chasm.embedding.instance as interpretedInstance
 /** What the spec suite does not reach. Each test makes the interpreter and both kinds of machine code do the same. */
 class NativeInstanceTest {
 
+    init {
+        useRequestedConvention()
+    }
+
     private val module = module(Resource("native/edges.wasm").readBytes()).expect("fixture did not decode")
 
     private class Subject(

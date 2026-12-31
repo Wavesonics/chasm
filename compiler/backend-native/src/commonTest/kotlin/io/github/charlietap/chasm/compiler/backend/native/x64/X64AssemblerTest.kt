@@ -57,11 +57,11 @@ class X64AssemblerTest {
     fun `the most used slots get registers and only a leaf uses the ones a call destroys`() {
         val weights = longArrayOf(1, 100, 50, 2, 3)
 
-        val caller = allocateSlots(X64Machine.registers, weights, leaf = false)
+        val caller = allocateSlots(X64_REGISTERS, weights, leaf = false)
         assertEquals(listOf(SlotAllocation.NONE, R12, R13, SlotAllocation.NONE, R14), weights.indices.map(caller::register))
         assertEquals(listOf(R12, R13, R14), caller.saved)
 
-        val leaf = allocateSlots(X64Machine.registers, weights, leaf = true)
+        val leaf = allocateSlots(X64_REGISTERS, weights, leaf = true)
         assertEquals(listOf(SlotAllocation.NONE, RSI, RDI, SlotAllocation.NONE, R8), weights.indices.map(leaf::register))
         assertEquals(emptyList(), leaf.saved)
     }

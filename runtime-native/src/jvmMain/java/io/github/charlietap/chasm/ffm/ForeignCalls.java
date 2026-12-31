@@ -24,6 +24,10 @@ public final class ForeignCalls {
     private static final MethodHandle THREAD_SELF = downcall(FunctionDescriptor.of(JAVA_LONG));
     private static final MethodHandle ONE_LONG = downcall(FunctionDescriptor.of(JAVA_INT, longs(1)));
     private static final MethodHandle THREE_LONGS = downcall(FunctionDescriptor.of(JAVA_INT, longs(3)));
+    private static final MethodHandle VIRTUAL_ALLOC =
+        downcall(FunctionDescriptor.of(JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT));
+    private static final MethodHandle VIRTUAL_PROTECT =
+        downcall(FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG));
     private static final MemorySegment EVERYTHING = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
 
     private ForeignCalls() {
@@ -69,6 +73,23 @@ public final class ForeignCalls {
 
     public static int attributesStack(MemorySegment function, long attributes, long lowest, long bytes) throws Throwable {
         return (int) THREE_LONGS.invokeExact(function, attributes, lowest, bytes);
+    }
+
+    public static long virtualAlloc(MemorySegment function, long address, long size, int type, int protection) throws Throwable {
+        return (long) VIRTUAL_ALLOC.invokeExact(function, address, size, type, protection);
+    }
+
+    public static int virtualProtect(MemorySegment function, long address, long size, int protection, long previous) throws Throwable {
+        return (int) VIRTUAL_PROTECT.invokeExact(function, address, size, protection, previous);
+    }
+
+    public static int virtualFree(MemorySegment function, long address, long size, int type) throws Throwable {
+        return (int) MPROTECT.invokeExact(function, address, size, type);
+    }
+
+    /** The function returns nothing, so what this reads as its result is dropped. */
+    public static void stackLimits(MemorySegment function, long lowest, long end) throws Throwable {
+        int ignored = (int) TWO_LONGS.invokeExact(function, lowest, end);
     }
 
     public static long readWord(long address) {

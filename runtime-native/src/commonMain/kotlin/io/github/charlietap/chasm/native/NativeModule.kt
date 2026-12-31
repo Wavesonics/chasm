@@ -33,7 +33,8 @@ internal class NativeModule(
         store.globals[instance.globalAddresses[index].address]
     }
     private val block = NativeWords(NativeAbi.GLOBALS + globals.size)
-    private val entry = compilation.memory.address + compilation.code.entry
+    private val bridge = conventionBridge
+    private val entry = (compilation.memory.address + compilation.code.entry).let { address -> bridge?.entry(address) ?: address }
 
     // An entry copies its arguments out before it runs anything and its results in after, so nested entries can share this.
     private val values = NativeWords(
@@ -50,9 +51,9 @@ internal class NativeModule(
 
     init {
         block[NativeAbi.MEMORY_BASE] = memory?.let { memory -> memoryAddress(memory.data) } ?: 0L
-        block[NativeAbi.HELPER] = helperAddress
-        block[NativeAbi.MEMMOVE] = librarySymbol("memmove")
-        block[NativeAbi.MEMSET] = librarySymbol("memset")
+        block[NativeAbi.HELPER] = callable(helperAddress)
+        block[NativeAbi.MEMMOVE] = callable(librarySymbol("memmove"))
+        block[NativeAbi.MEMSET] = callable(librarySymbol("memset"))
         block[NativeAbi.INTERRUPT] = if (compilation.interruptible) store.interrupt.nativeSignal().address else 0L
     }
 
@@ -60,6 +61,8 @@ internal class NativeModule(
         index: Int,
         type: FunctionType,
     ): CompiledFunction = NativeFunction(this, compilation.memory.address + compilation.code.functions[index], type)
+
+    private fun callable(function: Long): Long = bridge?.function(function) ?: function
 
     /** Generated code sees the memory's size and the globals through copies, which are current whenever it is running. */
     fun publish() {

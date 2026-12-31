@@ -23,9 +23,12 @@ import io.github.charlietap.chasm.embedding.validate
 import io.github.charlietap.chasm.host.HostFunctionException
 import io.github.charlietap.chasm.host.readI32
 import io.github.charlietap.chasm.host.writeI32
+import io.github.charlietap.chasm.native.WindowsConvention
 import io.github.charlietap.chasm.native.compile
+import io.github.charlietap.chasm.native.conventionBridge
 import io.github.charlietap.chasm.native.environmentVariable
 import io.github.charlietap.chasm.native.instance
+import io.github.charlietap.chasm.native.useRequestedConvention
 import io.github.charlietap.chasm.runtime.value.ExecutionValue
 import io.github.charlietap.chasm.runtime.value.NumberValue.F32
 import io.github.charlietap.chasm.runtime.value.NumberValue.F64
@@ -46,8 +49,24 @@ class DifferentialFuzzTest {
 
     @Test
     fun `machine code does what the interpreter does`() {
+        useRequestedConvention()
+        fuzz(DEFAULT_COUNT)
+    }
+
+    @Test
+    fun `code for the Windows convention does what the interpreter does`() {
+        val before = conventionBridge
+        conventionBridge = WindowsConvention
+        try {
+            fuzz(DEFAULT_COUNT / 3)
+        } finally {
+            conventionBridge = before
+        }
+    }
+
+    private fun fuzz(defaultCount: Int) {
         val first = environmentVariable("CHASM_FUZZ_SEED")?.toLong() ?: 0L
-        val count = environmentVariable("CHASM_FUZZ_COUNT")?.toInt() ?: DEFAULT_COUNT
+        val count = environmentVariable("CHASM_FUZZ_COUNT")?.toInt() ?: defaultCount
         val differences = ArrayList<String>()
         val outcomes = HashMap<String, Int>()
         for (seed in first until first + count) {

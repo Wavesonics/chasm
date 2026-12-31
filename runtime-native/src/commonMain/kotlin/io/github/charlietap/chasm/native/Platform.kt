@@ -1,10 +1,14 @@
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.runtime.memory.LinearMemory
 
-/** Why the backend has no code for this kind of machine, or null if it has. */
-internal expect val unsupportedHost: String?
+/** The operating system and processor, for people to read. */
+internal expect val hostName: String
+
+/** The kind of code this process can run, or null if the backend has none for it. */
+internal expect val hostTarget: NativeTarget?
 
 /** A setting of the process called [name], from the environment as `CHASM_NATIVE` if [name] is `chasm.native`. */
 internal expect fun setting(name: String): String?

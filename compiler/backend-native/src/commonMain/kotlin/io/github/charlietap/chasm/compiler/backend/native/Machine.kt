@@ -1,11 +1,15 @@
 package io.github.charlietap.chasm.compiler.backend.native
 
+import io.github.charlietap.chasm.compiler.backend.native.x64.X64Convention
 import io.github.charlietap.chasm.compiler.backend.native.x64.X64Machine
 
 /** What code can be generated for: a processor, and the calling convention of the C code around it. */
 enum class NativeTarget {
     /** x86_64 on Linux. */
     X64_SYSTEM_V,
+
+    /** x86_64 on Windows. */
+    X64_WINDOWS,
 }
 
 /** Everything that differs between targets. */
@@ -53,5 +57,6 @@ internal class Registers(
 )
 
 internal fun machine(target: NativeTarget): Machine = when (target) {
-    NativeTarget.X64_SYSTEM_V -> X64Machine
+    NativeTarget.X64_SYSTEM_V -> X64Machine(X64Convention.SystemV)
+    NativeTarget.X64_WINDOWS -> X64Machine(X64Convention.Windows)
 }

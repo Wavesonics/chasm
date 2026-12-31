@@ -12,24 +12,17 @@ import io.github.charlietap.chasm.compiler.backend.native.WORD_BYTES
 import io.github.charlietap.chasm.compiler.backend.native.WORD_SHIFT
 
 /** x86_64. R15 holds the address of memory 0 throughout, and RDX is a third scratch register. */
-internal object X64Machine : Machine {
-    override val registers = Registers(
-        result = RAX,
-        scratch = RCX,
-        stackPointer = RSP,
-        context = RBX,
-        calleeSavedSlots = listOf(R12, R13, R14, RBP),
-        leafSlots = listOf(RSI, RDI, R8, R9, R10, R11),
-    )
-
-    private val CALLEE_SAVED = intArrayOf(RBP, RBX, R12, R13, R14, R15)
+internal class X64Machine(
+    private val convention: X64Convention,
+) : Machine {
+    override val registers = X64_REGISTERS
 
     override fun assembler() = X64Assembler()
 
     override fun functionLowerer(
         assembler: Assembler,
         task: FunctionTask,
-    ) = X64FunctionLowerer(assembler as X64Assembler, task)
+    ) = X64FunctionLowerer(assembler as X64Assembler, task, convention)
 
     private fun context(word: Int) = Location.Memory(RBX, word * WORD_BYTES)
 
@@ -38,11 +31,13 @@ internal object X64Machine : Machine {
         exit: Label,
     ) = with(assembler as X64Assembler) {
         val wrongStack = Label()
-        op(CMP, RSP, Location.Memory(RDI, NativeAbi.STACK_FLOOR * WORD_BYTES), wide = true)
+        val block = convention.arguments[0]
+        op(CMP, RSP, Location.Memory(block, NativeAbi.STACK_FLOOR * WORD_BYTES), wide = true)
         jumpIf(Condition.BELOW, wrongStack)
-        op(CMP, RSP, Location.Memory(RDI, NativeAbi.STACK_END * WORD_BYTES), wide = true)
+        op(CMP, RSP, Location.Memory(block, NativeAbi.STACK_END * WORD_BYTES), wide = true)
         jumpIf(Condition.ABOVE_OR_EQUAL, wrongStack)
-        CALLEE_SAVED.forEach(::push)
+        convention.calleeSaved.forEach(::push)
+        takeArguments()
         push(RDX)
         push(R8)
         load(RBX, Location.Register(RDI))
@@ -91,7 +86,7 @@ internal object X64Machine : Machine {
         pop(RCX)
         store(context(NativeAbi.ENTRY_STACK_POINTER), RCX)
         arithmeticImmediate(ADD_EXTENSION, Location.Register(RSP), 2 * WORD_BYTES, wide = true)
-        CALLEE_SAVED.reversed().forEach(::pop)
+        convention.calleeSaved.reversed().forEach(::pop)
         ret()
 
         place(wrongStack)
@@ -105,13 +100,24 @@ internal object X64Machine : Machine {
     ) = with(assembler as X64Assembler) {
         // Kept in a register the helper preserves. The frames that used it are finished.
         load(R12, Location.Register(RAX))
-        load(RDX, Location.Register(RSP))
-        load(RDI, Location.Register(RBX))
-        movImmediate(RSI, NativeAbi.TRACE.toLong())
+        val (block, operation, values) = convention.arguments
+        load(values, Location.Register(RSP))
+        load(block, Location.Register(RBX))
+        movImmediate(operation, NativeAbi.TRACE.toLong())
         arithmeticImmediate(AND_EXTENSION, Location.Register(RSP), -STACK_ALIGNMENT, wide = true)
-        op(INDIRECT, INDIRECT_CALL, context(NativeAbi.HELPER))
+        callOut(convention, context(NativeAbi.HELPER))
         load(RAX, Location.Register(R12))
         jump(exit)
+    }
+
+    /** Moves the entry's arguments to where System V has them, once the registers this overwrites are saved. */
+    private fun X64Assembler.takeArguments() {
+        if (convention == X64Convention.SystemV) return
+        // No register is written before it is read.
+        convention.arguments.forEachIndexed { index, from -> load(X64Convention.SystemV.arguments[index], Location.Register(from)) }
+        val last = convention.arguments.size
+        val returnAddress = convention.calleeSaved.size * WORD_BYTES
+        load(X64Convention.SystemV.arguments[last], Location.Memory(RSP, returnAddress + WORD_BYTES + convention.shadowBytes))
     }
 
     /** Copies RCX words, leaving RCX zero. */
@@ -131,3 +137,12 @@ internal object X64Machine : Machine {
         place(end)
     }
 }
+
+internal val X64_REGISTERS = Registers(
+    result = RAX,
+    scratch = RCX,
+    stackPointer = RSP,
+    context = RBX,
+    calleeSavedSlots = listOf(R12, R13, R14, RBP),
+    leafSlots = listOf(RSI, RDI, R8, R9, R10, R11),
+)

@@ -1,9 +1,11 @@
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.compiler.backend.native.x64.CpuFeatures
 
 /** Why [compile] should produce nothing for this process, or null if it should. */
-internal fun obstacle(): String? = unsupportedHost ?: when {
+internal fun obstacle(): String? = when {
+    hostTarget == null -> "machine code for $hostName"
     setting(SWITCH)?.lowercase() in OFF -> "machine code is switched off by $SWITCH"
     else -> machineProblem
 }
@@ -18,6 +20,19 @@ private val machineProblem: String? by lazy {
         failure.message
     }
 }
+
+/** Lets this host run code for [target], which follows another calling convention than its own. Only tests use one. */
+internal interface ConventionBridge {
+    val target: NativeTarget
+
+    /** A function that this host can call in place of the entry stub at [address]. */
+    fun entry(address: Long): Long
+
+    /** A function that the code can call in place of this host's at [address]. */
+    fun function(address: Long): Long
+}
+
+internal var conventionBridge: ConventionBridge? = null
 
 private const val SWITCH = "chasm.native"
 private val OFF = setOf("off", "false", "0")

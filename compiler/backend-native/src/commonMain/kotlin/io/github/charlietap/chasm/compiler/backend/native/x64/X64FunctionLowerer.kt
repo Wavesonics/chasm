@@ -21,7 +21,8 @@ import io.github.charlietap.chasm.type.NumberType
 internal class X64FunctionLowerer(
     override val assembler: X64Assembler,
     task: FunctionTask,
-) : FunctionLowerer(X64Machine.registers, task) {
+    private val convention: X64Convention,
+) : FunctionLowerer(X64_REGISTERS, task) {
 
     override fun enterFrame(
         saved: List<Int>,
@@ -32,7 +33,23 @@ internal class X64FunctionLowerer(
         if (frameBytes > 0) assembler.arithmeticImmediate(SUB_EXTENSION, Location.Register(RAX), frameBytes, wide = true)
         assembler.op(CMP, RAX, context(NativeAbi.STACK_LIMIT), wide = true)
         assembler.jumpIf(Condition.BELOW, trap(NativeAbi.CALL_STACK_EXHAUSTED))
+        if (convention.touchesEachPage && frameBytes > UNTOUCHED_BYTES) touchPages()
         assembler.load(RSP, Location.Register(RAX))
+    }
+
+    /** Reads from each page from RSP down to RAX. */
+    private fun touchPages() {
+        val next = Label()
+        val last = Label()
+        assembler.load(RCX, Location.Register(RSP))
+        assembler.place(next)
+        assembler.arithmeticImmediate(SUB_EXTENSION, Location.Register(RCX), STACK_PAGE, wide = true)
+        assembler.op(CMP, RCX, Location.Register(RAX), wide = true)
+        assembler.jumpIf(Condition.BELOW_OR_EQUAL, last)
+        assembler.op(TEST, RCX, Location.Memory(RCX, 0))
+        assembler.jump(next)
+        assembler.place(last)
+        assembler.op(TEST, RCX, Location.Memory(RAX, 0))
     }
 
     override fun leaveFrame(
@@ -125,10 +142,11 @@ internal class X64FunctionLowerer(
     }
 
     override fun callHelper(operation: Int) {
-        assembler.load(RDI, Location.Register(RBX))
-        assembler.movImmediate(RSI, operation.toLong())
-        assembler.load(RDX, Location.Register(RSP))
-        assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.HELPER))
+        val (block, request, values) = convention.arguments
+        assembler.load(block, Location.Register(RBX))
+        assembler.movImmediate(request, operation.toLong())
+        assembler.load(values, Location.Register(RSP))
+        assembler.callOut(convention, context(NativeAbi.HELPER))
         assembler.op(TEST, RAX, Location.Register(RAX))
         assembler.jumpIf(Condition.NOT_EQUAL, trap(NativeAbi.PENDING_EXCEPTION))
     }
@@ -163,15 +181,26 @@ internal class X64FunctionLowerer(
                 // The interpreter also reports the source when both ranges are outside.
                 accessing(FailedAccess.COPY_SOURCE) { rangeAddress(RSI, bulk.sourceOffset) }
                 accessing(FailedAccess.COPY_DESTINATION) { rangeAddress(RDI, bulk.destinationOffset) }
-                assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.MEMMOVE))
+                callLibrary(NativeAbi.MEMMOVE)
             }
             is BulkMemory.Fill -> {
                 load(RDX, bulk.count, wide = false)
                 accessing(FailedAccess.FILL) { rangeAddress(RDI, bulk.offset) }
                 load(RSI, bulk.value, wide = false)
-                assembler.op(INDIRECT, INDIRECT_CALL, context(NativeAbi.MEMSET))
+                callLibrary(NativeAbi.MEMSET)
             }
         }
+    }
+
+    /** Calls a function of three arguments, which are where System V has them. */
+    private fun callLibrary(function: Int) {
+        if (convention != X64Convention.SystemV) {
+            // The last first, because its source is the destination of the one before.
+            for (index in 2 downTo 0) {
+                assembler.load(convention.arguments[index], Location.Register(X64Convention.SystemV.arguments[index]))
+            }
+        }
+        assembler.callOut(convention, context(function))
     }
 
     /** Puts [offset]'s address in [register] after trapping unless the RDX bytes from there are all inside the memory. */
@@ -257,5 +286,9 @@ internal class X64FunctionLowerer(
     private companion object {
         const val PAGE_SHIFT = 16
         const val TABLE_ELEMENT_SHIFT = 4
+        const val STACK_PAGE = 4096
+
+        // Less than a page by more than a function touches on its own: what it saves, and the return address of what it calls.
+        const val UNTOUCHED_BYTES = STACK_PAGE - 256
     }
 }

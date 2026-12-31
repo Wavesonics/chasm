@@ -17,6 +17,10 @@ import kotlin.test.assertTrue
 
 class VirtualThreadTest {
 
+    init {
+        useRequestedConvention()
+    }
+
     @Test
     fun `machine code uses the stack of whatever carries a virtual thread`() {
         val module = module(Resource("native/edges.wasm").readBytes()).expect("fixture did not decode")

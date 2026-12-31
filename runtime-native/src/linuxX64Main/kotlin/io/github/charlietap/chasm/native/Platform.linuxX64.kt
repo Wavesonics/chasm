@@ -1,5 +1,6 @@
 package io.github.charlietap.chasm.native
 
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.LinearMemoryConfig
 import io.github.charlietap.chasm.memory.GuardedLinearMemory
 import io.github.charlietap.chasm.memory.nativeMemoryAddress
@@ -35,7 +36,9 @@ import platform.posix.size_tVar
 import kotlin.native.concurrent.ThreadLocal
 import kotlin.native.ref.createCleaner
 
-internal actual val unsupportedHost: String? get() = null
+internal actual val hostName: String get() = "Linux x86_64"
+
+internal actual val hostTarget: NativeTarget? get() = NativeTarget.X64_SYSTEM_V
 
 internal actual fun setting(name: String): String? = getenv(name.uppercase().replace('.', '_'))?.toKString()
 
