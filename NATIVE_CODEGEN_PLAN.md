@@ -3,7 +3,7 @@
 Turns the spike ([findings](NATIVE_CODEGEN_SPIKE.md)) into something Hammer can ship: interrupts, Wasm GC for the
 Kotlin plugins, Windows x64 and macOS arm64.
 
-**Done means:** all 15 plugins run as machine code on Linux x64, Windows x64 and macOS arm64, under Hammer's own store
+**Done means:** every plugin runs as machine code on Linux x64, Windows x64 and macOS arm64, under Hammer's own store
 settings, with the same output as the interpreter, and anything unsupported still falls back.
 
 ## What shapes the plan
@@ -26,24 +26,38 @@ settings, with the same output as the interpreter, and anything unsupported stil
 Each ends with the spec suite green with registers on and off, the interpreter comparison tests, and a commit series
 that could be reviewed alone.
 
-### 0. Baseline
+### 0. Baseline (done 2026-12-30)
 
-- Commit the spike. Rebase once [#132](https://github.com/CharlieTap/chasm/pull/132) lands.
-- Time all nine Kotlin plugins interpreted on `linuxX64`, through the benchmark's plugin host.
-- Add a test that runs every plugin both ways and compares output.
+`benchmark plugins <cases>` runs each plugin interpreted and compiled under Hammer's store settings and compares the output.
+`runtime-native/tools/hammer-cases.py` makes the cases from a hammer-plugins checkout: requests for a generated novel of 40
+scenes and 85,000 words, and 12 paragraphs for Harper. Later calls, interpreted and then compiled, on a Ryzen 9 7950X:
 
-**Decides:** how much GC is worth. If no Kotlin plugin is noticeably slow, milestone 6 can wait.
+| Plugin | Interpreted | Compiled |
+| --- | --- | --- |
+| reading-level (Kotlin) | 1.8 s | |
+| ao3 (Kotlin) | 1.0 s | |
+| bare-markdown (Kotlin) | 0.42 s | |
+| fantasy-names, mcp, first-meeting, scifi-names, real-names, character-interview (Kotlin) | 1-36 ms | |
+| harper-grammar, first call | 18.9 s | 0.88 s |
+| harper-grammar | 0.77 s | 0.04 s |
+| simple-grammar | 1.8 s | 0.09 s |
+| style | 0.77 s | 0.05 s |
+| name-checker | 0.44 s | 0.03 s |
+| plaintext | 0.12 s | 0.03 s |
 
-### 1. Interrupts
+Outputs are the same both ways. LanguageTool compiles, but needs a network, so it is not run. encyclopedia-import has no build
+here. The larger Kotlin plugins make 87,000 to 141,000 host calls each, which milestone 2 should measure through FFM.
 
-- Give each interruptible store one native word, owned by the store and freed with it. Raising or clearing
-  `Interrupt.requested` also writes that word; stores that are not interruptible allocate nothing. It needs an implementation
-  for Kotlin/Native and one for the JVM.
-- The context block points at it. A checkpoint compares it with zero and traps with `Interrupted`.
-- Update `NativeAbi.VERSION`, and stop falling back for these stores.
+**Decided:** milestone 6 is worth it only for reading-level and ao3 on long projects, so it stays last.
 
-**Tests:** interrupt a compiled loop from another thread; interrupt during a host call, and during a call the host makes
-back in; an interrupt with no call running is dropped; fuel and interrupts together. Measure the cost on Harper.
+### 1. Interrupts (done 2026-12-30)
+
+An interruptible store's `Interrupt` has a signal, one native word that follows `requested`. A checkpoint compares it with
+zero and traps with `Interrupted`. It costs 2 to 3% on Harper. The JVM runtime needs its own signal, in milestone 2.
+
+`runtime-native` now also runs the integration tests that every engine shares, 93 of them. Two are excluded: machine code
+does not record which functions were running, so a trap reports only the outermost one. That needs return addresses to be
+mapped to functions, and belongs with milestone 3.
 
 ### 2. GraalVM image on Linux
 

@@ -18,7 +18,8 @@ Ryzen 9 7950X, Linux, release binary, one thread. Harper checks 300 generated pa
 | Harper, later checks | 51.2 s | 2.9-3.0 s | 2.4-2.5 s | 2.5 s |
 | CoreMark | 845 | 15,153 | 24,892 | 23,691 |
 
-"Metered" counts fuel, which Hammer always does: it costs about 2% on Harper and 5% on CoreMark. Every column produced
+"Metered" counts fuel, which Hammer always does: it costs about 2% on Harper and 5% on CoreMark. Checking for interrupts as
+well, as Hammer also does, costs another 2 to 3% on Harper (later checks: 2.50-2.53 s without, 2.55-2.60 s with). Every column produced
 the same 90,362 characters of Harper output. The text is generated, so these times are comparable with each other but not
 with the 45 s, 64 s and 6 s measured earlier in Hammer. The interpreter column is one run of two checks.
 
@@ -34,11 +35,11 @@ Lowering is single threaded, does every function twice (once to weigh its slots)
 
 ### Correctness
 
-- The official spec suite passes on `linuxX64` with register allocation on and off: 263 scripts, in which 1,383 modules
+- The official spec suite passes on `linuxX64` with register allocation on and off: 263 scripts, in which 1,614 modules
   run as machine code and 333 fall back.
-- 11 further tests compare machine code with the interpreter where the suite does not reach: random arguments beyond the
-  registers, traps, stack exhaustion, host exceptions crossing generated frames, re-entry, a host rewriting a table, and
-  fuel running out at the same point for each of 51 budgets.
+- 12 further tests compare machine code with the interpreter where the suite does not reach: random arguments beyond the
+  registers, traps, stack exhaustion, host exceptions crossing generated frames, re-entry, a host rewriting a table,
+  fuel running out at the same point for each of 51 budgets, and another thread interrupting a loop.
 - A JVM test maps the same bytes with the foreign function API (FFM) and calls them both ways.
 
 The suite found two real bugs on the way: calls that were never linked, and `try_table` handlers that were silently
@@ -66,8 +67,8 @@ which needed three small changes to JVM-only code.
 - A module is compiled whole or not at all; anything unsupported means the interpreter, with the reasons reported.
 
 Supported: integers, floats and conversions, locals, globals, control flow, one memory including bulk copy and fill,
-direct, indirect and host calls, multiple results, fuel. Not supported: references and GC, exceptions, tail calls, table
-instructions, `memory.init`, multiple memories, interrupts.
+direct, indirect and host calls, multiple results, fuel, interrupts. Not supported: references and GC, exceptions, tail calls, table
+instructions, `memory.init`, multiple memories.
 
 To reproduce:
 
@@ -154,11 +155,8 @@ things: `call_indirect` (2,565 sites), `memory.copy` (3,576) and `memory.fill` (
 
 To run it inside Hammer:
 
-1. **Interrupts.** Hammer's stores set `interruptible = true`, which this falls back on. Another thread has to be able to
-   set a flag that generated code reads, so `Interrupt.requested` must be backed by native memory. The check belongs next to
-   the fuel one and should cost about as much.
-2. **A disk cache.** It saves about 1 s for each load of Harper. `NativeCode` is a byte array and three int arrays.
-3. **Hammer's glue:** a `ModuleCompiler` for `linuxX64` in `plugins/wasmhost`.
+1. **A disk cache.** It saves about 1 s for each load of Harper. `NativeCode` is a byte array and three int arrays.
+2. **Hammer's glue:** a `ModuleCompiler` for `linuxX64` in `plugins/wasmhost`.
 
 The memory, table and stack limits are enforced by the store and the shared accounting. Only the default limits have been
 tested here.
