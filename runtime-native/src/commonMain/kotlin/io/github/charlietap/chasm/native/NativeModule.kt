@@ -1,8 +1,8 @@
 package io.github.charlietap.chasm.native
 
-import io.github.charlietap.chasm.compiler.backend.x64.FailedAccess
-import io.github.charlietap.chasm.compiler.backend.x64.NativeAbi
-import io.github.charlietap.chasm.compiler.backend.x64.TraceSites
+import io.github.charlietap.chasm.compiler.backend.native.FailedAccess
+import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
+import io.github.charlietap.chasm.compiler.backend.native.TraceSites
 import io.github.charlietap.chasm.executor.invoker.compiled.callFunction
 import io.github.charlietap.chasm.executor.invoker.compiled.raiseUnwinding
 import io.github.charlietap.chasm.executor.invoker.compiled.resolveIndirectFunction

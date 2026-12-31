@@ -50,7 +50,7 @@ dropped, because CIR keeps them outside the instruction stream.
 
 | Module | |
 | --- | --- |
-| `compiler/backend-x64` | Common Kotlin. CIR to position independent x86_64 bytes, for the System V calling convention |
+| `compiler/backend-native` | Common Kotlin. CIR to position independent x86_64 bytes, for the System V calling convention |
 | `runtime-native` | `linuxX64`. Maps the code, binds it to an instance, `compile` and `instance`, tests, benchmark |
 
 It reuses CIR, `backend-analysis` (whose "forms" reduce about 700 opcodes to a handful of shapes) and the
@@ -74,7 +74,7 @@ instructions, `memory.init`, multiple memories.
 To reproduce:
 
 ```bash
-./gradlew :compiler:backend-x64:jvmTest :runtime-native:linuxX64Test
+./gradlew :compiler:backend-native:jvmTest :runtime-native:linuxX64Test
 ./gradlew :runtime-native:linkBenchmarkReleaseExecutableLinuxX64
 runtime-native/build/bin/linuxX64/benchmarkReleaseExecutable/benchmark.kexe harper harper-grammar.wasm 300 3 native
 ```

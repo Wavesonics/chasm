@@ -88,7 +88,7 @@ include(":compiler:backend-analysis")
 include(":compiler:backend-chasm")
 include(":compiler:backend-dex")
 include(":compiler:backend-jvm")
-include(":compiler:backend-x64")
+include(":compiler:backend-native")
 include(":compiler:frontend")
 
 include(":runtime-aot")

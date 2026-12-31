@@ -67,7 +67,7 @@ kotlin {
 
                 implementation(projects.ast)
                 implementation(projects.cir)
-                implementation(projects.compiler.backendX64)
+                implementation(projects.compiler.backendNative)
                 implementation(projects.compiler.frontend)
                 implementation(projects.decoder)
                 implementation(projects.executor.callCore)

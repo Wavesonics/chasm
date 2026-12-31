@@ -1,6 +1,6 @@
 package io.github.charlietap.chasm.native
 
-import io.github.charlietap.chasm.compiler.backend.x64.NativeAbi
+import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
 import io.github.charlietap.chasm.runtime.ext.isNullableReference
 import io.github.charlietap.chasm.runtime.ext.toFunctionAddress
 import io.github.charlietap.chasm.runtime.instance.ModuleInstance

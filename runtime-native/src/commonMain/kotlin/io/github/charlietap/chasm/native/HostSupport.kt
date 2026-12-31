@@ -1,6 +1,6 @@
 package io.github.charlietap.chasm.native
 
-import io.github.charlietap.chasm.compiler.backend.x64.CpuFeatures
+import io.github.charlietap.chasm.compiler.backend.native.x64.CpuFeatures
 
 /** Why [compile] should produce nothing for this process, or null if it should. */
 internal fun obstacle(): String? = unsupportedHost ?: when {
