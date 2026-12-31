@@ -26,10 +26,6 @@ import io.github.charlietap.chasm.runtime.value.NumberValue.F32
 import io.github.charlietap.chasm.runtime.value.NumberValue.F64
 import io.github.charlietap.chasm.runtime.value.NumberValue.I32
 import io.github.charlietap.chasm.runtime.value.NumberValue.I64
-import kotlinx.io.buffered
-import kotlinx.io.files.Path
-import kotlinx.io.files.SystemFileSystem
-import kotlinx.io.readString
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -309,20 +305,11 @@ class NativeInstanceTest {
 
     private fun assertGuarded(memory: LinearMemory) {
         val start = memoryAddress(memory)
-        val mappings = SystemFileSystem.source(Path("/proc/self/maps")).buffered().use { source -> source.readString() }
-            .lines()
-            .filter(String::isNotEmpty)
-            .map { line ->
-                val (from, to) = line.substringBefore(' ').split('-').map { address -> address.toULong(16).toLong() }
-                Triple(from, to, line.substringAfter(' ').take(4))
-            }
-
-        fun permissions(address: Long) = mappings.single { (from, to) -> address in from until to }
-        assertEquals("rw-p", permissions(start).third)
-        assertEquals("rw-p", permissions(start + memory.byteSize - 1).third)
-        val guard = permissions(start + memory.byteSize)
-        assertEquals("---p", guard.third)
-        assertTrue(guard.second >= start + GUARDED_BYTES, "the guard ends at ${guard.second - start}")
+        assertEquals(Access.READ_WRITE, mappingAt(start).access)
+        assertEquals(Access.READ_WRITE, mappingAt(start + memory.byteSize - 1).access)
+        val guard = mappingAt(start + memory.byteSize)
+        assertEquals(Access.NONE, guard.access)
+        assertTrue(guard.end >= start + GUARDED_BYTES, "the guard ends at ${guard.end - start}")
     }
 
     @Test
