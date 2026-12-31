@@ -44,6 +44,7 @@ kotlin {
         compilations.create("benchmark") { associateWith(main) }
     }
 
+    linuxX64()
     // For running arm64 code on an x86_64 machine, under an emulator.
     linuxArm64()
 
@@ -52,9 +53,6 @@ kotlin {
             optIn.add("kotlin.experimental.ExperimentalNativeApi")
             optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
         }
-    }
-
-    linuxX64 {
         val main = compilations["main"]
         val benchmark = compilations.create("benchmark") { associateWith(main) }
         binaries.executable("benchmark", listOf(NativeBuildType.RELEASE)) {
@@ -90,7 +88,7 @@ kotlin {
             }
         }
 
-        listOf("jvmBenchmark", "linuxX64Benchmark").forEach { name ->
+        listOf("jvmBenchmark", "linuxX64Benchmark", "linuxArm64Benchmark").forEach { name ->
             named(name) {
             kotlin.srcDir("src/benchmark/kotlin")
             dependencies {
