@@ -93,6 +93,7 @@ include(":compiler:frontend")
 
 include(":runtime-aot")
 include(":runtime-jit")
+include(":runtime-native")
 include(":runtime:address")
 include(":runtime:compiled")
 include(":runtime:compiled-api")
