@@ -57,8 +57,8 @@ class DifferentialFuzzTest {
 
     @Test
     fun `code for the Windows convention does what the interpreter does`() {
-        // On Windows the test above already runs this code, and the bridge is made for other hosts.
-        if (hostTarget == NativeTarget.X64_WINDOWS) return
+        // The bridge is made for such hosts, and on Windows the test above already runs this code.
+        if (hostTarget != NativeTarget.X64_SYSTEM_V) return
         val before = conventionBridge
         conventionBridge = WindowsConvention
         try {

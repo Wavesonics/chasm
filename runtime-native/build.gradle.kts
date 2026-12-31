@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 
 plugins {
@@ -43,11 +44,17 @@ kotlin {
         compilations.create("benchmark") { associateWith(main) }
     }
 
-    linuxX64 {
+    // For running arm64 code on an x86_64 machine, under an emulator.
+    linuxArm64()
+
+    targets.withType<KotlinNativeTarget>().configureEach {
         compilerOptions {
             optIn.add("kotlin.experimental.ExperimentalNativeApi")
             optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
         }
+    }
+
+    linuxX64 {
         val main = compilations["main"]
         val benchmark = compilations.create("benchmark") { associateWith(main) }
         binaries.executable("benchmark", listOf(NativeBuildType.RELEASE)) {
@@ -131,6 +138,10 @@ kotlin {
 tasks.named<Test>("jvmTest") {
     // The backend's code runs nowhere else.
     val system = System.getProperty("os.name")
-    enabled = System.getProperty("os.arch") == "amd64" && (system == "Linux" || system.startsWith("Windows"))
+    enabled = when (System.getProperty("os.arch")) {
+        "amd64" -> system == "Linux" || system.startsWith("Windows")
+        "aarch64" -> system == "Linux" || system.startsWith("Mac")
+        else -> false
+    }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }

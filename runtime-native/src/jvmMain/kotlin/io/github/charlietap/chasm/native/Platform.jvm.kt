@@ -21,11 +21,13 @@ import java.lang.ref.Cleaner
 
 internal actual val hostName: String = "${System.getProperty("os.name")} ${System.getProperty("os.arch")}"
 
-internal actual val hostTarget: NativeTarget? = when {
-    System.getProperty("os.arch") != "amd64" -> null
-    isWindows -> NativeTarget.X64_WINDOWS
-    System.getProperty("os.name") == "Linux" -> NativeTarget.X64_SYSTEM_V
-    else -> null
+internal actual val hostTarget: NativeTarget? = run {
+    val linux = System.getProperty("os.name") == "Linux"
+    when (System.getProperty("os.arch")) {
+        "amd64" -> if (isWindows) NativeTarget.X64_WINDOWS else NativeTarget.X64_SYSTEM_V.takeIf { linux }
+        "aarch64" -> NativeTarget.ARM64.takeIf { linux || isMac }
+        else -> null
+    }
 }
 
 internal actual fun setting(name: String): String? = System.getProperty(name) ?: System.getenv(name.uppercase().replace('.', '_'))
@@ -101,14 +103,8 @@ internal actual class ExecutableMemory actual constructor(
     init {
         val system = operatingSystem
         val size = code.size.toLong()
-        val mapping = system.reserve(size)
-        check(mapping != OperatingSystem.FAILED) { "cannot map $size bytes for code" }
-        val ready = system.commit(mapping, size).also { committed -> if (committed) ForeignCalls.copy(code, mapping) } &&
-            system.makeExecutable(mapping, size)
-        if (!ready) {
-            system.release(mapping, size)
-            error("cannot make code executable")
-        }
+        val mapping = system.mapCode(code)
+        check(mapping != OperatingSystem.FAILED) { "cannot make $size bytes of code executable" }
         address = mapping
         cleaner.register(this) { system.release(mapping, size) }
     }

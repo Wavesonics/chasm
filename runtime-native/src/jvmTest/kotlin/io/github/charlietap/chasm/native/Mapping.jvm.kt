@@ -7,7 +7,57 @@ import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 
-actual fun mappingAt(address: Long): Mapping = if (isWindows) windowsMappingAt(address) else linuxMappingAt(address)
+actual fun mappingAt(address: Long): Mapping = when {
+    isWindows -> windowsMappingAt(address)
+    isMac -> macMappingAt(address)
+    else -> linuxMappingAt(address)
+}
+
+/** The kernel can describe one mapping as several, so this joins those that follow each other. */
+private fun macMappingAt(address: Long): Mapping {
+    var mapping = checkNotNull(macRegionAt(address)) { "nothing is mapped at $address" }
+    while (true) {
+        val next = macRegionAt(mapping.end) ?: return mapping
+        if (next.access != mapping.access) return mapping
+        mapping = next
+    }
+}
+
+private fun macRegionAt(address: Long): Mapping? = Arena.ofConfined().use { arena ->
+    val linker = Linker.nativeLinker()
+    val lookup = linker.defaultLookup()
+    val query = linker.downcallHandle(
+        lookup.find("mach_vm_region").orElseThrow(),
+        FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG),
+    )
+    val task = lookup.find("mach_task_self_").orElseThrow().reinterpret(Int.SIZE_BYTES.toLong()).get(JAVA_INT, 0)
+    val start = arena.allocateFrom(JAVA_LONG, address)
+    val bytes = arena.allocate(JAVA_LONG)
+    val information = arena.allocate(JAVA_INT, BASIC_INFORMATION_INTS.toLong())
+    val count = arena.allocateFrom(JAVA_INT, BASIC_INFORMATION_INTS)
+    val name = arena.allocate(JAVA_INT)
+    val failure = query.invokeWithArguments(
+        task,
+        start.address(),
+        bytes.address(),
+        BASIC_INFORMATION,
+        information.address(),
+        count.address(),
+        name.address(),
+    ) as Int
+    // It finds the next region if there is none at the address itself.
+    if (failure != 0 || start.get(JAVA_LONG, 0) > address) return null
+    val access = when (information.get(JAVA_INT, 0)) {
+        0 -> Access.NONE
+        READ_AND_WRITE -> Access.READ_WRITE
+        else -> Access.OTHER
+    }
+    Mapping(start.get(JAVA_LONG, 0) + bytes.get(JAVA_LONG, 0), access)
+}
+
+private const val BASIC_INFORMATION = 9
+private const val BASIC_INFORMATION_INTS = 9
+private const val READ_AND_WRITE = 3
 
 private fun windowsMappingAt(address: Long): Mapping = Arena.ofConfined().use { arena ->
     val function = SymbolLookup.libraryLookup("kernel32", arena).find("VirtualQuery").orElseThrow()

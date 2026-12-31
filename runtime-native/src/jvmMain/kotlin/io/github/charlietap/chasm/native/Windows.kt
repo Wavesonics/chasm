@@ -20,12 +20,11 @@ internal class Windows : OperatingSystem {
         bytes: Long,
     ): Boolean = ForeignCalls.virtualAlloc(allocate, address, bytes, MEM_COMMIT, PAGE_READWRITE) != OperatingSystem.FAILED
 
-    override fun makeExecutable(
-        address: Long,
-        bytes: Long,
-    ): Boolean = Arena.ofConfined().use { arena ->
-        val previous = arena.allocate(JAVA_LONG)
-        ForeignCalls.virtualProtect(protect, address, bytes, PAGE_EXECUTE_READ, previous.address()) != 0
+    override fun mapCode(code: ByteArray): Long = mapThenProtect(code) { address, bytes ->
+        Arena.ofConfined().use { arena ->
+            val previous = arena.allocate(JAVA_LONG)
+            ForeignCalls.virtualProtect(protect, address, bytes, PAGE_EXECUTE_READ, previous.address()) != 0
+        }
     }
 
     override fun release(

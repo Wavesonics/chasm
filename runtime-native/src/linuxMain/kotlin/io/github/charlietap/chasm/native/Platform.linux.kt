@@ -33,12 +33,17 @@ import platform.posix.pthread_attr_t
 import platform.posix.pthread_self
 import platform.posix.pthread_t
 import platform.posix.size_tVar
+import kotlin.native.CpuArchitecture
 import kotlin.native.concurrent.ThreadLocal
 import kotlin.native.ref.createCleaner
 
-internal actual val hostName: String get() = "Linux x86_64"
+internal actual val hostName: String get() = "Linux ${Platform.cpuArchitecture.name}"
 
-internal actual val hostTarget: NativeTarget? get() = NativeTarget.X64_SYSTEM_V
+internal actual val hostTarget: NativeTarget? get() = when (Platform.cpuArchitecture) {
+    CpuArchitecture.X64 -> NativeTarget.X64_SYSTEM_V
+    CpuArchitecture.ARM64 -> NativeTarget.ARM64
+    else -> null
+}
 
 internal actual fun setting(name: String): String? = getenv(name.uppercase().replace('.', '_'))?.toKString()
 
