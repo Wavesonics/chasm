@@ -45,6 +45,7 @@ internal fun ModuleAllocator(
     instance: ModuleInstance,
     tableInitValues: LongArray,
     codeInstaller: ModuleCodeInstaller,
+    memoryAllocator: MemoryAllocator,
 ): Result<ModuleInstance, ModuleTrapError> =
     ModuleAllocator(
         context = context,
@@ -52,7 +53,7 @@ internal fun ModuleAllocator(
         tableInitValues = tableInitValues,
         constantExpressionEvaluator = ::ConstantExpressionEvaluator,
         tableAllocator = ::TableAllocator,
-        memoryAllocator = ::MemoryAllocator,
+        memoryAllocator = memoryAllocator,
         tagAllocator = ::TagAllocator,
         globalAllocator = ::GlobalAllocator,
         elementAllocator = ::ElementAllocator,

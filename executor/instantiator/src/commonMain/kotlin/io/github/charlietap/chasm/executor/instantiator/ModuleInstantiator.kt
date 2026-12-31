@@ -18,6 +18,7 @@ import io.github.charlietap.chasm.executor.invoker.FunctionInvoker
 import io.github.charlietap.chasm.runtime.error.ModuleTrapError
 import io.github.charlietap.chasm.runtime.instance.Import
 import io.github.charlietap.chasm.runtime.instance.ModuleInstance
+import io.github.charlietap.chasm.runtime.resource.allocation.MemoryAllocator
 import io.github.charlietap.chasm.runtime.store.Store
 
 typealias ModuleInstantiator = (
@@ -34,6 +35,16 @@ fun ModuleInstantiator(
     module: ModuleDeclarations,
     imports: List<Import>,
     codeInstaller: ModuleCodeInstaller,
+): Result<ModuleInstance, ModuleTrapError> = ModuleInstantiator(config, store, module, imports, ::MemoryAllocator, codeInstaller)
+
+/** Gives the memories the module defines storage from [memoryAllocator]. */
+fun ModuleInstantiator(
+    config: RuntimeConfig,
+    store: Store,
+    module: ModuleDeclarations,
+    imports: List<Import>,
+    memoryAllocator: MemoryAllocator,
+    codeInstaller: ModuleCodeInstaller,
 ): Result<ModuleInstance, ModuleTrapError> =
     ModuleInstantiator(
         config = config,
@@ -44,7 +55,9 @@ fun ModuleInstantiator(
         invoker = ::FunctionInvoker,
         compatibilityChecker = ::CompatibilityChecker,
         partialAllocator = ::PartialModuleAllocator,
-        allocator = ::ModuleAllocator,
+        allocator = { context, instance, tableInitValues, installer ->
+            ModuleAllocator(context, instance, tableInitValues, installer, memoryAllocator)
+        },
         typeAllocator = ::TypeAllocator,
         dataPayloadPreparer = ::DataPayloadPreparer,
         constantExpressionEvaluator = ::ConstantExpressionEvaluator,

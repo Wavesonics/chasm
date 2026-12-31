@@ -25,11 +25,11 @@ fun MemoryAllocator(
     memoryFactory = ::LinearMemoryFactory,
 )
 
-internal inline fun MemoryAllocator(
+fun MemoryAllocator(
     store: Store,
     type: MemoryType,
     config: LinearMemoryConfig,
-    crossinline memoryFactory: LinearMemoryFactory,
+    memoryFactory: LinearMemoryFactory,
 ): Address.Memory {
     val pages = LinearMemory.Pages(type.limits.min.toUInt())
     val limit = store.config.limits.memoryPages
