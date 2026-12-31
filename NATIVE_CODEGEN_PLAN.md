@@ -55,9 +55,7 @@ here. The larger Kotlin plugins make 87,000 to 141,000 host calls each, which co
 An interruptible store's `Interrupt` has a signal, one native word that follows `requested`. A checkpoint compares it with
 zero and traps with `Interrupted`. It costs 2 to 3% on Harper. The JVM runtime shares it.
 
-`runtime-native` now also runs the integration tests that every engine shares, 93 of them. Two are excluded: machine code
-does not record which functions were running, so a trap reports only the outermost one. That needs return addresses to be
-mapped to functions, and belongs with milestone 3.
+`runtime-native` also runs the integration tests that every engine shares.
 
 ### 2. GraalVM image on Linux (done 2026-12-30)
 
@@ -78,8 +76,8 @@ The benchmark in an image of its own repeats every call about as fast as Kotlin/
 24 to 30 ms, all included.
 
 - **Calls are cheap only if the image initializes `ForeignCalls` at build time.** Entering code takes 2 ns, and 3,700 ns
-  otherwise. The jar's `native-image.properties` asks for that, and its `reachability-metadata.json` registers four
-  downcalls and one upcall. A call back into Kotlin takes 17 ns.
+  otherwise. The jar's `native-image.properties` asks for that, and its `reachability-metadata.json` registers every
+  downcall and the upcall. A call back into Kotlin takes 17 ns.
 - **The first long check is slower in an image:** 5.1 s against 4.2 s for 300 paragraphs. Later checks take 2.6 s on both. No
   garbage was collected and the runtime's helpers took 7 ms, so the time goes in the machine code. The cause is not known.
 - Hammer needs a `ModuleCompiler` of about 10 lines, and Chasm built from this branch. It was tried in a clone, with an entry point
@@ -87,17 +85,30 @@ The benchmark in an image of its own repeats every call about as fast as Kotlin/
 
 **Decided:** fast enough, so Wasmtime is not needed.
 
-### 3. Safety net
+### 3. Safety net (done 2026-12-31)
 
-Before more targets, because every later milestone relies on it.
+- **Guard pages.** A memory that a compiled module defines sits at the start of 8 GiB of reserved addresses, which is as far
+  as a 32-bit address plus offset can reach. Only its current pages can be touched, so a wrong bounds check would end the
+  process instead of corrupting it. If the addresses cannot be reserved, it gets an ordinary memory.
+- **Real stack limits.** Each entry gives the code the bounds of the thread's own stack, less a reserve for the host
+  functions it calls. The code checks that it is on that stack, because a virtual thread can move to another just before it
+  enters. Where the bounds cannot be found, the assumed limit still applies.
+- **CPU check and off switch.** `compile` reports the machine as unsupported without SSE4.1 and POPCNT, or if it may not run
+  code it made. `CHASM_NATIVE=off`, or `-Dchasm.native=off` on a JVM, sends every module to the interpreter.
+- **Full traces.** With `debugInfo`, a trap reports every function that was running and the access that failed, as the
+  interpreter does. No shared integration test is excluded now.
+- **Fuzzer.** `DifferentialFuzzTest` generates modules, runs each interpreted and compiled, with and without registers, and
+  compares results, traps, traces, fuel, memory and globals. The suite runs 300; `CHASM_FUZZ_COUNT` and
+  `CHASM_FUZZ_SEED` run more. It catches each of four bugs planted in the backend: a bounds check one byte short, a
+  register not saved, a copy that overwrites its own source, and a wrong trace position.
 
-- Unmapped guard pages after linear memory, sized to cover any 32-bit address plus offset.
-- A differential fuzzer: generated modules run interpreted and compiled, comparing results, memory, globals and traps.
-  It runs for a short fixed time in the test suite, and longer by hand.
-- The thread's real stack limit in place of an assumed one.
-- Linear memory on the JVM is a file mapping in the temporary directory. If that fills up, touching a new page raises SIGBUS,
-  which would probably end the process from machine code. Not tried.
-- A check for the CPU features the code needs, and a switch that turns compilation off.
+**What it found.** No miscompilation in 50,500 modules. It did find a bug in Chasm's front end, which also stopped the
+interpreter and the JVM backend: a valid module was refused if a loop took parameters just after a `select` by a constant.
+That is fixed. A separate stress test found that code entered from virtual threads crashed the JVM, which led to the check above.
+
+**Not covered:** the generator makes only what the backend supports, and no memory64 or `start` functions. On a JVM a memory that
+a module imports is still a file mapping in the temporary directory, and if that fills up, touching a new page would probably
+end the process. Not tried.
 
 ### 4. One lowering, then Windows x64
 

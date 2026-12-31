@@ -37,9 +37,10 @@ Lowering is single threaded, does every function twice (once to weigh its slots)
 
 - The official spec suite passes on `linuxX64` with register allocation on and off: 263 scripts, in which 1,614 modules
   run as machine code and 333 fall back.
-- 12 further tests compare machine code with the interpreter where the suite does not reach: random arguments beyond the
+- Further tests compare machine code with the interpreter where the suite does not reach: random arguments beyond the
   registers, traps, stack exhaustion, host exceptions crossing generated frames, re-entry, a host rewriting a table,
   fuel running out at the same point for each of 51 budgets, and another thread interrupting a loop.
+- A fuzzer compares the two on generated modules: see milestone 3 of [NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
 - A JVM test maps the same bytes with the foreign function API (FFM) and calls them both ways.
 
 The suite found two real bugs on the way: calls that were never linked, and `try_table` handlers that were silently
@@ -132,21 +133,22 @@ time and calls its output through FFM from Java 25, which supports the GraalVM h
 
 An interpreter bug usually throws. A code generator bug can let a plugin read, write or run anything in the process.
 
-- **Bounds.** Every access is checked against the current size with 64-bit arithmetic, so no 32-bit address can wrap. There
-  is no guard region behind the check. [Wasmtime](https://docs.wasmtime.dev/security.html) adds 2 GB guards precisely
-  because its own compiler has had sign extension bugs. The native memory reservation makes that cheap to add, and it
-  should be added before this ships.
+- **Bounds.** Every access is checked against the current size with 64-bit arithmetic, so no 32-bit address can wrap. Behind
+  the check, everything a 32-bit address plus offset can reach is unmapped, for memories the module defines. An imported
+  memory has only the check. [Wasmtime](https://docs.wasmtime.dev/security.html) adds guards precisely because its own
+  compiler has had sign extension bugs.
 - **Unspecified upper bits.** An i32 slot defines only its low half, so an address or index must be zero extended when it
-  is read. That rule is the likeliest source of an escape, and the first thing to fuzz.
-- **Stack.** Every prologue checks a limit, including for frames of any size. The budget assumes the thread has that much
-  stack left. A host calling from a small thread needs the real limit.
+  is read. That rule is the likeliest source of an escape.
+- **Stack.** Every prologue checks a limit, including for frames of any size. The limit is the real
+  one of the thread, or of the thread that carries a virtual one.
 - **Indirect calls.** The element's index and type are both checked before its code address is used.
 - **Speculation.** There are no Spectre mitigations.
 - **Cache.** Cached machine code runs with the app's full rights. It must be keyed by the module's hash, `NativeAbi.VERSION`
   and the CPU features used, and be written where plugins cannot reach. A plugin package must never supply it.
 - **Crashes.** Generated frames have no unwind tables, so a crash inside one ends a native stack trace.
 
-Before release: differential fuzzing against the interpreter, guard pages, and a setting to turn compilation off.
+Differential fuzzing has found no miscompilation yet, and `CHASM_NATIVE=off` turns compilation off. Before release, fuzz for
+much longer than the runs so far, which took minutes.
 
 ## What Harper still needs
 
@@ -181,9 +183,7 @@ image: see milestone 2 of [NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
 
 ## Remaining work
 
-The plan has the order and detail.
-
-Supported CPUs also need deciding: the code assumes x86-64-v2 (SSE4.1 and POPCNT) and does not check for it.
+The plan has the order and detail. The code needs SSE4.1 and POPCNT, and a processor without them gets the interpreter.
 
 ## Recommendation
 
