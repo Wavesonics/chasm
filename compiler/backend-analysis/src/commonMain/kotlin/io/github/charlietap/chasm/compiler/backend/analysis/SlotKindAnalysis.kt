@@ -26,7 +26,7 @@ class SlotKinds(
     fun accountsFor(
         position: Int,
         slot: Int,
-    ): Boolean = accountedWrites.binarySearch(writeKey(position, slot)) >= 0
+    ): Boolean = accountedWrites.containsSorted(writeKey(position, slot))
 
     companion object {
         const val LONG: Byte = 0
@@ -236,4 +236,17 @@ private fun writeFlag(
     type is ValueType.Number && type.numberType == NumberType.I64 -> WRITE_I64
     type is ValueType.Number && type.numberType == NumberType.F64 -> WRITE_F64
     else -> WRITE_OTHER
+}
+
+/** Whether [value] is in this ascending array. The standard library's binary search over primitive arrays is JVM only. */
+private fun LongArray.containsSorted(value: Long): Boolean {
+    var low = 0
+    var high = size - 1
+    while (low <= high) {
+        val middle = (low + high) ushr 1
+        val found = this[middle]
+        if (found == value) return true
+        if (found < value) low = middle + 1 else high = middle - 1
+    }
+    return false
 }

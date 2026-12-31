@@ -81,7 +81,7 @@ fun analyzeModule(
             }
             seenTypes[typeIndex] = true
             val type = declarations.functionType(TypeIndex(typeIndex)).takeIf { it.params.types.size <= MAX_PARAMETERS } ?: continue
-            signatureTypes.putIfAbsent(signatureKey(type), type)
+            signatureTypes.getOrPut(signatureKey(type)) { type }
         }
     }
 

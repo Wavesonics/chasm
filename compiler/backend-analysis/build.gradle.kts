@@ -1,5 +1,5 @@
 plugins {
-    alias(libs.plugins.conventions.kmp.jvm)
+    alias(libs.plugins.conventions.kmp)
     alias(libs.plugins.conventions.linting)
     alias(libs.plugins.conventions.publishing)
     alias(libs.plugins.conventions.jvm.functional.test)
@@ -19,6 +19,14 @@ kotlin {
 
                 implementation(projects.runtime.encoding)
             }
+        }
+
+        jvmMain {
+            kotlin.srcDir("src/jvmCommonMain/kotlin")
+        }
+
+        androidMain {
+            kotlin.srcDir("src/jvmCommonMain/kotlin")
         }
 
         jvmTest {
