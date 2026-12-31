@@ -25,5 +25,3 @@ class NativeEngine : Engine by Interpreter() {
         .flatMap { module -> validate(module) }
         .flatMap { module -> instance(store, module, imports, config) }
 }
-
-actual val engines: Set<Engine> = setOf(NativeEngine())

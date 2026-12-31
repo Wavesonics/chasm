@@ -24,7 +24,7 @@ sealed interface NativeCompilation {
     }
 
     class Unsupported(
-        /** What the backend cannot compile, and how many times each occurs. */
+        /** What the backend cannot compile, and how many times each occurs, or what is wrong with this machine. */
         val reasons: Map<String, Int>,
         val functions: Int,
     ) : NativeCompilation
@@ -40,6 +40,7 @@ fun compile(
     meterFuel: Boolean = false,
     interruptible: Boolean = false,
 ): NativeCompilation {
+    unsupportedHost?.let { reason -> return NativeCompilation.Unsupported(mapOf(reason to 1), functions = 0) }
     val ast = module._module()
     val code = ModuleCompiler(ast, ast.typeResolver()).getOrElse { failure ->
         return NativeCompilation.Unsupported(mapOf(failure.toString() to 1), functions = 0)

@@ -25,10 +25,6 @@ import io.github.charlietap.chasm.runtime.value.NumberValue.F32
 import io.github.charlietap.chasm.runtime.value.NumberValue.F64
 import io.github.charlietap.chasm.runtime.value.NumberValue.I32
 import io.github.charlietap.chasm.runtime.value.NumberValue.I64
-import platform.posix.usleep
-import kotlin.native.concurrent.Future
-import kotlin.native.concurrent.TransferMode
-import kotlin.native.concurrent.Worker
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -230,20 +226,15 @@ class NativeInstanceTest {
         for (metered in listOf(false, true)) {
             subjects(StoreConfig(meterFuel = metered, interruptible = true)).forEach { subject ->
                 if (metered) addFuel(subject.store, Long.MAX_VALUE).expect("no fuel to add")
-                val worker = Worker.start()
-                var interrupting: Future<Boolean>? = null
+                var interrupting: () -> Unit = { error("the host was not called") }
                 subject.host.body = {
-                    interrupting = worker.execute(TransferMode.SAFE, { subject.store }) { store ->
-                        usleep(INTERRUPT_DELAY_MICROSECONDS)
-                        interrupt(store).expect("no interrupt")
-                    }
+                    interrupting = afterDelay(INTERRUPT_DELAY_MILLISECONDS) { assertTrue(interrupt(subject.store).expect("no interrupt")) }
                     0
                 }
                 val failure = assertIs<ChasmResult.Error<*>>(subject.call("spin_after_host"))
                 assertTrue("Interrupted" in failure.error.toString(), failure.error.toString())
-                assertEquals(true, interrupting?.result)
+                interrupting()
                 assertEquals(I32(10), subject.result("pick", I32(0)))
-                worker.requestTermination().result
             }
         }
     }
@@ -264,6 +255,6 @@ class NativeInstanceTest {
     }
 
     private companion object {
-        const val INTERRUPT_DELAY_MICROSECONDS = 20_000u
+        const val INTERRUPT_DELAY_MILLISECONDS = 20
     }
 }

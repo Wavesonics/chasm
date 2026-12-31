@@ -1,10 +1,8 @@
 package io.github.charlietap.chasm.native
 
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
-import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.toLong
 import kotlinx.cinterop.usePinned
 import platform.posix.MAP_ANON
 import platform.posix.MAP_FAILED
@@ -19,11 +17,10 @@ import platform.posix.mprotect
 import platform.posix.munmap
 import kotlin.native.ref.createCleaner
 
-/** A copy of [code] that can be run. The mapping is writable, then executable, and never both. */
-internal class ExecutableMemory(
+internal actual class ExecutableMemory actual constructor(
     code: ByteArray,
 ) {
-    val address: CPointer<ByteVar>
+    actual val address: Long
 
     @Suppress("unused")
     private val cleaner: Any
@@ -38,7 +35,7 @@ internal class ExecutableMemory(
             munmap(mapping, size.convert())
             error("cannot make code executable: errno=$error")
         }
-        address = mapping.reinterpret()
+        address = mapping.toLong()
         cleaner = createCleaner(mapping to size) { (start, length) -> munmap(start, length.convert()) }
     }
 }

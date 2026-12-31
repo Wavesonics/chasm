@@ -32,8 +32,22 @@ tasks.withType<Copy>().configureEach {
     if (name.endsWith("CopyResources")) duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
+// The foreign function API is final from Java 22.
+kotlinConventions {
+    jvmBytecodeVersion.set(22)
+}
+
 kotlin {
+    jvm {
+        val main = compilations["main"]
+        compilations.create("benchmark") { associateWith(main) }
+    }
+
     linuxX64 {
+        compilerOptions {
+            optIn.add("kotlin.experimental.ExperimentalNativeApi")
+            optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
+        }
         val main = compilations["main"]
         val benchmark = compilations.create("benchmark") { associateWith(main) }
         binaries.executable("benchmark", listOf(NativeBuildType.RELEASE)) {
@@ -44,12 +58,10 @@ kotlin {
 
     compilerOptions {
         optIn.add("io.github.charlietap.chasm.InternalChasmApi")
-        optIn.add("kotlin.experimental.ExperimentalNativeApi")
-        optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
     }
 
     sourceSets {
-        linuxX64Main {
+        commonMain {
             dependencies {
                 api(projects.chasm)
 
@@ -68,7 +80,9 @@ kotlin {
             }
         }
 
-        named("linuxX64Benchmark") {
+        listOf("jvmBenchmark", "linuxX64Benchmark").forEach { name ->
+            named(name) {
+            kotlin.srcDir("src/benchmark/kotlin")
             dependencies {
                 implementation(projects.ast)
                 implementation(projects.chasm)
@@ -79,6 +93,7 @@ kotlin {
                 implementation(libs.result)
                 implementation(libs.kotlinx.io.core)
             }
+        }
         }
 
         commonTest {
@@ -108,4 +123,10 @@ kotlin {
             }
         }
     }
+}
+
+tasks.named<Test>("jvmTest") {
+    // The backend's code runs nowhere else.
+    enabled = System.getProperty("os.name") == "Linux" && System.getProperty("os.arch") == "amd64"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
