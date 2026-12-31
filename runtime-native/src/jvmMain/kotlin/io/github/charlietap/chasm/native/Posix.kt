@@ -6,20 +6,14 @@ import java.lang.foreign.MemorySegment
 
 internal abstract class Posix(
     /** What this system calls memory that is private and not backed by a file. */
-    protected val anonymous: Int,
+    private val anonymous: Int,
 ) : OperatingSystem {
-    protected val mmap = function("mmap")
+    private val mmap = function("mmap")
     protected val mprotect = function("mprotect")
     private val munmap = function("munmap")
 
-    override fun reserve(bytes: Long): Long = map(bytes, PROT_NONE, anonymous)
-
-    protected fun map(
-        bytes: Long,
-        protection: Int,
-        flags: Int,
-    ): Long {
-        val address = ForeignCalls.mmap(mmap, bytes, protection, flags)
+    override fun reserve(bytes: Long): Long {
+        val address = ForeignCalls.mmap(mmap, bytes, PROT_NONE, anonymous)
         return if (address == MAP_FAILED) OperatingSystem.FAILED else address
     }
 

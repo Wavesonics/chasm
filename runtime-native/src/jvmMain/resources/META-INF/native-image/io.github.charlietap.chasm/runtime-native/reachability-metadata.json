@@ -10,9 +10,7 @@
       { "returnType": "jlong", "parameterTypes": [] },
       { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "jint", "jint"] },
       { "returnType": "jint", "parameterTypes": ["jlong", "jlong", "jint", "jlong"] },
-      { "returnType": "jlong", "parameterTypes": ["jlong"] },
-      { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "jlong"] },
-      { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "jlong", "jlong"] }
+      { "returnType": "jlong", "parameterTypes": ["jlong"] }
     ],
     "directUpcalls": [
       {
