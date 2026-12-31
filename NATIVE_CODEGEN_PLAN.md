@@ -110,7 +110,7 @@ That is fixed. A separate stress test found that code entered from virtual threa
 a module imports is still a file mapping in the temporary directory, and if that fills up, touching a new page would probably
 end the process. Not tried.
 
-### 4. One lowering, then Windows x64 (code done 2026-12-31, not yet run on Windows)
+### 4. One lowering, then Windows x64 (done 2026-12-31, except in Hammer on Windows)
 
 - **The split.** `compiler/backend-native` has one `FunctionLowerer` for frames, slots, copies, traps, control flow and calls.
   A `Machine` gives it registers, an entry stub and about 20 operations, and arm64 will be the next one. The x86_64 code for
@@ -126,9 +126,10 @@ the stack's alignment is wrong. `CHASM_NATIVE_CONVENTION=windows` runs the suite
 with the same 1,614 modules compiled, and 25,000 fuzzed modules showed no difference. Leaving out the shadow space, the
 saved registers or a correct page touch each made it fail.
 
-**Still to do, on Windows:** the system calls and the growth of a real Windows stack have never run. Run the suite and the
-plugin comparison on a JVM, then Harper in the Windows image, and an MSIX build. The repository's Windows CI job runs only
-`mingwX64Test`, which does not include this backend, so CI needs a job for `:runtime-native:jvmTest`.
+**Tested on Windows:** the `native-codegen.yml` workflow runs the JVM tests on Windows Server 2025, with registers on and off.
+The same 1,614 modules compile there, and 5,000 fuzzed modules showed no difference from the interpreter.
+
+**Still to do, on Windows:** the plugin comparison, then Harper in the Windows image, and an MSIX build.
 
 ### 5. arm64, then macOS
 

@@ -123,7 +123,7 @@ time and calls its output through FFM from Java 25, which supports the GraalVM h
   [`pthread_jit_write_protect_np`](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
   around writes. An Apple engineer on the developer forums says the Mac App Store does
   not restrict JIT; confirm that before relying on it.
-- **Windows:** written but never run there: `VirtualAlloc` and `VirtualProtect`, the Windows x64 calling convention at the
+- **Windows:** works on a JVM, not yet tried in an image: `VirtualAlloc` and `VirtualProtect`, the Windows x64 calling convention at the
   entry and helper, and stack probes. [Arbitrary Code Guard](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy)
   blocks it only in processes that opt in. For MSIX, whether a full trust app needs the
   [`codeGeneration`](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
