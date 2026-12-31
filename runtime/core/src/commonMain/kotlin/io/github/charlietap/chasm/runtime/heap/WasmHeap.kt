@@ -113,6 +113,23 @@ class WasmHeap internal constructor(
         beforeCollection += action
     }
 
+    private val activeStacks = ArrayList<ValueStack>()
+
+    /**
+     * Keeps what [stack] refers to alive until [leaveStack]. Each invocation has a stack of its own, and those of
+     * the callers still hold references when a host function calls back into the store.
+     */
+    @InternalChasmApi
+    fun enterStack(stack: ValueStack) {
+        activeStacks += stack
+    }
+
+    /** Leaves the stack entered last. */
+    @InternalChasmApi
+    fun leaveStack() {
+        activeStacks.removeAt(activeStacks.lastIndex)
+    }
+
     override val allocatedBytes: Long
         get() = allocatedGuestBytes()
 
@@ -1235,7 +1252,11 @@ class WasmHeap internal constructor(
     ) {
         garbageCollectedHeap.beginCollection(this)
         try {
-            supplementalStack?.visitGcRoots(garbageCollectedHeap)
+            val maximumFrameSlots = store.program.maximumFrameSlots
+            activeStacks.forEach { stack -> stack.visitGcRoots(garbageCollectedHeap, maximumFrameSlots) }
+            if (supplementalStack !== activeStacks.lastOrNull()) {
+                supplementalStack?.visitGcRoots(garbageCollectedHeap, maximumFrameSlots)
+            }
             visitGcRoots(store, garbageCollectedHeap)
             garbageCollectedHeap.finishCollection()
             updateAutomaticExternThreshold(sweepExterns())
