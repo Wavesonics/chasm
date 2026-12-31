@@ -217,6 +217,19 @@ class Arm64AssemblerTest {
         assertFailsWith<IllegalStateException> { assembler.place(end) }
     }
 
+    @Test
+    fun `a conditional branch back beyond its reach goes through one that reaches further`() {
+        val assembler = Arm64Assembler()
+        val start = Label().also(assembler::place)
+        repeat(1 shl 18) { assembler.ret() }
+        assembler.jumpIfZero(3, zero = true, wide = false, start)
+        assembler.ret()
+        assembler.jumpIf(Condition.EQUAL, start)
+
+        // cbz w3, #-0x100000; ret; then b.ne #8; b #-0x10000c
+        assertEquals("34800003 d65f03c0 54000041 17fbfffd", assembler.words().takeLast(4).joinToString(" "))
+    }
+
     private fun Arm64Assembler.here() = Label().also(::place)
 
     private fun assertCode(
@@ -224,10 +237,10 @@ class Arm64AssemblerTest {
         expected: String,
         emit: Arm64Assembler.() -> Unit,
     ) {
-        val bytes = Arm64Assembler().apply(emit).toByteArray()
-        val words = bytes.toList().chunked(Int.SIZE_BYTES) { word ->
-            word.reversed().joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
-        }
-        assertEquals(expected, words.joinToString(" "), text)
+        assertEquals(expected, Arm64Assembler().apply(emit).words().joinToString(" "), text)
+    }
+
+    private fun Arm64Assembler.words(): List<String> = toByteArray().toList().chunked(Int.SIZE_BYTES) { word ->
+        word.reversed().joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
     }
 }
