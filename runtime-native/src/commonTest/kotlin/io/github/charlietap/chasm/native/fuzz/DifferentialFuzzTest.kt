@@ -1,5 +1,6 @@
 package io.github.charlietap.chasm.native.fuzz
 
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
 import io.github.charlietap.chasm.config.RuntimeConfig
 import io.github.charlietap.chasm.config.StoreConfig
 import io.github.charlietap.chasm.embedding.addFuel
@@ -27,6 +28,7 @@ import io.github.charlietap.chasm.native.WindowsConvention
 import io.github.charlietap.chasm.native.compile
 import io.github.charlietap.chasm.native.conventionBridge
 import io.github.charlietap.chasm.native.environmentVariable
+import io.github.charlietap.chasm.native.hostTarget
 import io.github.charlietap.chasm.native.instance
 import io.github.charlietap.chasm.native.useRequestedConvention
 import io.github.charlietap.chasm.runtime.value.ExecutionValue
@@ -55,6 +57,8 @@ class DifferentialFuzzTest {
 
     @Test
     fun `code for the Windows convention does what the interpreter does`() {
+        // On Windows the test above already runs this code, and the bridge is made for other hosts.
+        if (hostTarget == NativeTarget.X64_WINDOWS) return
         val before = conventionBridge
         conventionBridge = WindowsConvention
         try {
