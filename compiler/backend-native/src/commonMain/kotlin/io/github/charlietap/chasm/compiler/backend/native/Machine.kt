@@ -1,5 +1,6 @@
 package io.github.charlietap.chasm.compiler.backend.native
 
+import io.github.charlietap.chasm.compiler.backend.native.arm64.Arm64Machine
 import io.github.charlietap.chasm.compiler.backend.native.x64.X64Convention
 import io.github.charlietap.chasm.compiler.backend.native.x64.X64Machine
 
@@ -10,11 +11,20 @@ enum class NativeTarget {
 
     /** x86_64 on Windows. */
     X64_WINDOWS,
+
+    /** 64-bit Arm on Linux and macOS. */
+    ARM64,
 }
 
 /** Everything that differs between targets. */
 internal interface Machine {
     val registers: Registers
+
+    /** The most code that calls can reach across. */
+    val maximumCodeBytes: Int
+
+    /** The longest function whose conditional branches need not be [FunctionTask.far]. */
+    val nearFunctionBytes: Int
 
     fun assembler(): Assembler
 
@@ -59,4 +69,5 @@ internal class Registers(
 internal fun machine(target: NativeTarget): Machine = when (target) {
     NativeTarget.X64_SYSTEM_V -> X64Machine(X64Convention.SystemV)
     NativeTarget.X64_WINDOWS -> X64Machine(X64Convention.Windows)
+    NativeTarget.ARM64 -> Arm64Machine
 }

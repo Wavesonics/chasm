@@ -11,11 +11,9 @@ import io.github.charlietap.chasm.compiler.backend.native.FunctionLowerer
 import io.github.charlietap.chasm.compiler.backend.native.Label
 import io.github.charlietap.chasm.compiler.backend.native.Location
 import io.github.charlietap.chasm.compiler.backend.native.NativeAbi
+import io.github.charlietap.chasm.compiler.backend.native.isFloat
+import io.github.charlietap.chasm.compiler.backend.native.isWide
 import io.github.charlietap.chasm.type.NumberType
-
-private val NumberType.isFloat: Boolean get() = this == NumberType.F32 || this == NumberType.F64
-
-private val NumberType.isWide: Boolean get() = this == NumberType.I64 || this == NumberType.F64
 
 internal fun X64FunctionLowerer.lowerForm(form: NumericForm) {
     when (form) {

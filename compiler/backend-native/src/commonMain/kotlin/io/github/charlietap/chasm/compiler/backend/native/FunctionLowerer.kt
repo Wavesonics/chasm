@@ -38,6 +38,8 @@ internal class FunctionTask(
     val options: LoweringOptions,
     val allocation: SlotAllocation,
     val traceSites: TraceSites.Builder? = null,
+    /** The function may be too long for a conditional branch to reach across it, on a machine where that is limited. */
+    val far: Boolean = false,
 )
 
 /**
@@ -310,7 +312,7 @@ internal abstract class FunctionLowerer(
     /** Where to jump to leave with [code], or with the code already in the result register if it is [NativeAbi.PENDING_EXCEPTION]. */
     fun trap(code: Int): Label = when {
         options.traceable -> Label().also { label ->
-            val frame = if (position == NOT_BEGUN) savedBytes else savedBytes + frameBytes
+            val frame = if (position == NOT_BEGUN) unbegunFrameBytes(savedBytes) else savedBytes + frameBytes
             tracedTraps += TracedTrap(label, code, position, frame, access, accessBytes)
         }
         code == NativeAbi.PENDING_EXCEPTION -> exits.plain
@@ -328,6 +330,7 @@ internal abstract class FunctionLowerer(
 
     private fun lowerTracedTrap(trap: TracedTrap) {
         assembler.place(trap.label)
+        if (trap.position == NOT_BEGUN) keepReturnAddress()
         if (trap.access != FailedAccess.NONE) keepFailedAccess(trap.access, trap.accessBytes)
         if (trap.code != NativeAbi.PENDING_EXCEPTION) assembler.movImmediate(registers.result, trap.code.toLong())
         assembler.call(exits.traced)
@@ -566,6 +569,12 @@ internal abstract class FunctionLowerer(
         saved: List<Int>,
         frameBytes: Int,
     )
+
+    /** How far above the stack pointer the return address is at the trap in [enterFrame], once [keepReturnAddress] has run. */
+    protected abstract fun unbegunFrameBytes(savedBytes: Int): Int
+
+    /** Puts the return address on the stack at that trap, if it is not there yet. */
+    protected abstract fun keepReturnAddress()
 
     /** Undoes [enterFrame] and returns, preserving the result register. */
     protected abstract fun leaveFrame(

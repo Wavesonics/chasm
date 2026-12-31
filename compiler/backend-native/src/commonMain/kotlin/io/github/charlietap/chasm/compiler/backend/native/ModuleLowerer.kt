@@ -37,23 +37,26 @@ fun ModuleLowerer(
     val offsets = IntArray(code.functions.size)
     code.functions.forEachIndexed { index, function ->
         val forms = InstructionForms(function, declarations)
+        // Far, so that it can be of any length, and is no shorter than the real code.
         val sizing = machine.functionLowerer(
             machine.assembler(),
-            FunctionTask(forms, sizingLabels, exits, indirectCalls, options, SlotAllocation.None),
+            FunctionTask(forms, sizingLabels, exits, indirectCalls, options, SlotAllocation.None, far = true),
         )
         sizing.lower()
         if (sizing.unsupported.isNotEmpty()) {
             unsupportedFunctions++
             sizing.unsupported.forEach { (reason, count) -> unsupported[reason] = (unsupported[reason] ?: 0) + count }
         }
+        if (assembler.size > machine.maximumCodeBytes - sizing.assembler.size) unsupported["too much code"] = 1
         if (unsupported.isEmpty()) {
             assembler.align(FUNCTION_ALIGNMENT)
             offsets[index] = assembler.size
             assembler.place(labels[index])
             val allocation = if (options.allocateRegisters) sizing.allocation() else SlotAllocation.None
+            val far = sizing.assembler.size > machine.nearFunctionBytes
             machine.functionLowerer(
                 assembler,
-                FunctionTask(forms, labels, exits, indirectCalls, options, allocation, traceSites),
+                FunctionTask(forms, labels, exits, indirectCalls, options, allocation, traceSites, far),
             ).lower()
         }
     }

@@ -52,6 +52,11 @@ internal class X64FunctionLowerer(
         assembler.op(TEST, RCX, Location.Memory(RAX, 0))
     }
 
+    // The call that led here put it there.
+    override fun unbegunFrameBytes(savedBytes: Int) = savedBytes
+
+    override fun keepReturnAddress() = Unit
+
     override fun leaveFrame(
         saved: List<Int>,
         frameBytes: Int,

@@ -62,6 +62,12 @@ internal abstract class Assembler {
         for (index in 0 until Int.SIZE_BYTES) bytes[position + index] = (value ushr (index * Byte.SIZE_BITS)).toByte()
     }
 
+    protected fun read(position: Int): Int {
+        var value = 0
+        for (index in 0 until Int.SIZE_BYTES) value = value or ((bytes[position + index].toInt() and 0xFF) shl (index * Byte.SIZE_BITS))
+        return value
+    }
+
     fun place(label: Label) {
         check(label.position == Label.UNPLACED) { "label placed twice" }
         label.position = size

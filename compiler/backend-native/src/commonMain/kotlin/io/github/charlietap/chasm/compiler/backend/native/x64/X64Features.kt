@@ -3,7 +3,7 @@ package io.github.charlietap.chasm.compiler.backend.native.x64
 import io.github.charlietap.chasm.compiler.backend.native.Location
 
 /** The instructions generated code uses that not every x86_64 processor has. */
-object CpuFeatures {
+internal object X64Features {
 
     /** Machine code for a function that takes nothing and returns what [missing] reads. */
     val probe: ByteArray = X64Assembler().run {
