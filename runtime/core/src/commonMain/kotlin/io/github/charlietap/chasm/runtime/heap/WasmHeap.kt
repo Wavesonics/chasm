@@ -1,11 +1,14 @@
 package io.github.charlietap.chasm.runtime.heap
 
+import io.github.charlietap.chasm.InternalChasmApi
 import io.github.charlietap.chasm.config.GCStrategy
 import io.github.charlietap.chasm.gc.AllocationAvailability
 import io.github.charlietap.chasm.gc.GarbageCollectedHeap
 import io.github.charlietap.chasm.gc.GcHostReferenceMarker
 import io.github.charlietap.chasm.gc.GcRootMarker
 import io.github.charlietap.chasm.gc.GuestHeapOutOfMemoryException
+import io.github.charlietap.chasm.gc.HeapSharing
+import io.github.charlietap.chasm.gc.HeapWords
 import io.github.charlietap.chasm.host.HostException
 import io.github.charlietap.chasm.host.HostExceptions
 import io.github.charlietap.chasm.host.HostExternKind
@@ -89,6 +92,26 @@ class WasmHeap internal constructor(
     private var nextAutomaticExternThreshold = MINIMUM_EXTERN_COLLECTION_THRESHOLD
 
     private var pendingExceptionReference = 0L
+
+    /** The frames of compiled code that is running and holds references outside the value stack. */
+    @InternalChasmApi
+    var compiledRoots: GcRootSource? = null
+
+    /** Above the runtime type of every object there can be so far. */
+    @InternalChasmApi
+    val runtimeTypeCount: Int get() = maxOf(structTypes.size, arrayTypes.size)
+
+    /** See [GarbageCollectedHeap.share]. */
+    @InternalChasmApi
+    fun share(addressOf: (HeapWords) -> Long): HeapSharing = garbageCollectedHeap.share(addressOf)
+
+    private val beforeCollection = ArrayList<() -> Unit>()
+
+    /** Has every collection run [action] before it looks at the store, to put back references that are kept elsewhere. */
+    @InternalChasmApi
+    fun beforeCollection(action: () -> Unit) {
+        beforeCollection += action
+    }
 
     override val allocatedBytes: Long
         get() = allocatedGuestBytes()
@@ -1025,6 +1048,7 @@ class WasmHeap internal constructor(
 
     fun drop() {
         garbageCollectedHeap.drop()
+        beforeCollection.clear()
         scopedRoots = LongArray(0)
         scopedRootTop = 0
         retainedRoots = LongArray(0)
@@ -1143,7 +1167,11 @@ class WasmHeap internal constructor(
         )
     }
 
+    @OptIn(InternalChasmApi::class)
     private fun visitGcRoots(store: Store, rootMarker: GcRootMarker) {
+        compiledRoots?.visitRoots(rootMarker)
+        beforeCollection.forEach { action -> action() }
+
         if (pendingExceptionReference != 0L) {
             rootMarker.markRoot(pendingExceptionReference)
         }

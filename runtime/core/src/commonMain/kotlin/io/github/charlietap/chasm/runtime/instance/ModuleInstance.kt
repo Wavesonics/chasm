@@ -19,4 +19,7 @@ data class ModuleInstance(
 ) : HostModuleInstance {
     // Set before compiled code can run, so a trap can name the frames it ran.
     var compiledFrames: CompiledFrames? = null
+
+    /** Called before a host gets one of the globals, for compiled code that keeps their values elsewhere. */
+    var beforeGlobalAccess: (() -> Unit)? = null
 }
