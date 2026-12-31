@@ -8,6 +8,7 @@ import io.github.charlietap.chasm.executor.invoker.compiled.callFunction
 import io.github.charlietap.chasm.executor.invoker.compiled.raiseUnwinding
 import io.github.charlietap.chasm.executor.invoker.compiled.resolveIndirectFunction
 import io.github.charlietap.chasm.gc.GcRootMarker
+import io.github.charlietap.chasm.gc.GuestHeapOutOfMemoryException
 import io.github.charlietap.chasm.host.UnsafeHostApi
 import io.github.charlietap.chasm.runtime.diagnostic.FailedMemoryAccess
 import io.github.charlietap.chasm.runtime.error.InvocationError
@@ -382,6 +383,9 @@ internal fun help(
             activation.module.serve(activation, operation, values)
         }
         NativeAbi.OK
+    } catch (_: GuestHeapOutOfMemoryException) {
+        activation.pending = InvocationException(InvocationError.GuestHeapOutOfMemory)
+        NativeAbi.PENDING_EXCEPTION
     } catch (failure: Throwable) {
         activation.pending = failure
         if (failure.isWasmException) NativeAbi.THROWN else NativeAbi.PENDING_EXCEPTION

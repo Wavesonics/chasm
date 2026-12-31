@@ -2,13 +2,52 @@ package io.github.charlietap.chasm.native.fuzz
 
 import kotlin.random.Random
 
+/** The types that values have. A reference to an array or struct names its type, by an index that every module gives it. */
 internal enum class Kind(
-    val code: Int,
+    vararg val code: Int,
 ) {
     I32(0x7F),
     I64(0x7E),
     F32(0x7D),
     F64(0x7C),
+    ANY(0x6E),
+    BYTES(NULLABLE, 0),
+    SHORTS(NULLABLE, 1),
+    WORDS(NULLABLE, 2),
+    REFERENCES(NULLABLE, 3),
+    NODE(NULLABLE, 4),
+
+    /** A subtype of [NODE]. */
+    WIDE(NULLABLE, 5),
+    EXCEPTION(0x69),
+    ;
+
+    val isReference: Boolean get() = this > F64
+
+    /** The heap type, or the type's index. */
+    val heap: Int get() = code.last()
+}
+
+private const val NULLABLE = 0x63
+private val NUMBERS = listOf(Kind.I32, Kind.I64, Kind.F32, Kind.F64)
+private val ARRAYS = listOf(Kind.BYTES, Kind.SHORTS, Kind.WORDS, Kind.REFERENCES)
+private val STRUCTS = listOf(Kind.NODE, Kind.WIDE)
+private val COMPOSITES = ARRAYS + STRUCTS
+
+/** What a field or element is on the stack, and in the object if that is narrower. */
+private class Field(
+    val kind: Kind,
+    val packed: Int? = null,
+)
+
+private fun fields(kind: Kind): List<Field> = when (kind) {
+    Kind.BYTES -> listOf(Field(Kind.I32, 0x78))
+    Kind.SHORTS -> listOf(Field(Kind.I32, 0x77))
+    Kind.WORDS -> listOf(Field(Kind.I64))
+    Kind.REFERENCES -> listOf(Field(Kind.ANY))
+    Kind.NODE -> listOf(Field(Kind.I32), Field(Kind.NODE), Field(Kind.I64), Field(Kind.I32, 0x78), Field(Kind.F64), Field(Kind.ANY))
+    Kind.WIDE -> fields(Kind.NODE) + listOf(Field(Kind.F32), Field(Kind.I32, 0x77), Field(Kind.REFERENCES))
+    else -> emptyList()
 }
 
 internal class Signature(
@@ -16,11 +55,12 @@ internal class Signature(
     val results: List<Kind>,
 )
 
-/** A valid module whose exports are its functions `f0`, `f1` and so on, its `memory`, and its globals `g0`, `g1` and so on. */
+/** A valid module whose exports are its functions `f0`, `f1` and so on, its `memory`, and those of its globals `g0`, `g1` and so on that [globals] has. */
 internal class GeneratedModule(
     val bytes: ByteArray,
     val functions: List<Signature>,
-    val globals: Int,
+    val globals: List<Int>,
+    val usesObjects: Boolean,
 )
 
 private class Bytes {
@@ -58,6 +98,8 @@ private class Bytes {
         count: Int,
     ) = repeat(count) { index -> byte((value ushr (index * 8)).toInt()) }
 
+    fun kind(kind: Kind) = kind.code.forEach(::byte)
+
     fun name(value: String) = nested { value.encodeToByteArray().forEach { byte(it.toInt()) } }
 
     fun nested(write: Bytes.() -> Unit) {
@@ -88,15 +130,20 @@ internal fun generateModule(seed: Long): GeneratedModule = ModuleGenerator(Rando
 private class ModuleGenerator(
     private val random: Random,
 ) {
+    private val usesObjects = random.nextBoolean()
     private val types = ArrayList<Signature>()
     private val globals = List(random.nextInt(1, 7)) { kind() }
+    private val exportedGlobals = globals.indices.filter { !chance(3) }
     private val functions = List(random.nextInt(2, 8)) { signature() }
     private val initialPages = random.nextInt(1, 3)
     private val tableSize = random.nextInt(1, 12)
-    private val hostType = type(Signature(listOf(Kind.I32), listOf(Kind.I32)))
+    private val hostSignature = Signature(listOf(Kind.I32), listOf(Kind.I32))
+    private val hostType = type(hostSignature)
     private val functionTypes = functions.map(::type)
+    private val tags = if (usesObjects) List(random.nextInt(1, 4)) { kinds(3) } else emptyList()
+    private val tagTypes = tags.map { parameters -> type(Signature(parameters, emptyList())) }
 
-    private fun kind() = Kind.entries[random.nextInt(4)]
+    private fun kind() = if (usesObjects && chance(3)) (COMPOSITES + Kind.ANY).random(random) else NUMBERS.random(random)
 
     private fun kinds(limit: Int) = List(random.nextInt(limit + 1)) { kind() }
 
@@ -104,9 +151,9 @@ private class ModuleGenerator(
 
     private fun type(signature: Signature): Int {
         val known = types.indexOfFirst { type -> type.parameters == signature.parameters && type.results == signature.results }
-        if (known >= 0) return known
+        if (known >= 0) return COMPOSITES.size + known
         types += signature
-        return types.size - 1
+        return COMPOSITES.size + types.size - 1
     }
 
     private fun chance(oneIn: Int) = random.nextInt(oneIn) == 0
@@ -117,13 +164,14 @@ private class ModuleGenerator(
         with(module) {
             bytes(0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0)
             section(1) {
-                unsigned(types.size)
+                unsigned(COMPOSITES.size + types.size)
+                COMPOSITES.forEach { composite(it) }
                 types.forEach { type ->
                     byte(0x60)
                     unsigned(type.parameters.size)
-                    type.parameters.forEach { byte(it.code) }
+                    type.parameters.forEach(::kind)
                     unsigned(type.results.size)
-                    type.results.forEach { byte(it.code) }
+                    type.results.forEach(::kind)
                 }
             }
             section(2) {
@@ -138,25 +186,33 @@ private class ModuleGenerator(
                 functionTypes.forEach(::unsigned)
             }
             section(4) {
-                bytes(1, 0x70, 0)
+                bytes(2, 0x70, 0)
                 unsigned(tableSize)
+                bytes(Kind.ANY.heap, 1, 8, 12)
             }
             section(5) {
                 bytes(1, 1)
                 unsigned(initialPages)
                 unsigned(initialPages + 2)
             }
+            section(13) {
+                unsigned(tagTypes.size)
+                tagTypes.forEach { type ->
+                    byte(0)
+                    unsigned(type)
+                }
+            }
             section(6) {
                 unsigned(globals.size)
                 globals.forEach { kind ->
-                    byte(kind.code)
+                    kind(kind)
                     byte(1)
                     constant(kind)
                     byte(END)
                 }
             }
             section(7) {
-                unsigned(functions.size + globals.size + 1)
+                unsigned(functions.size + exportedGlobals.size + 1)
                 functions.indices.forEach { index ->
                     name("f$index")
                     byte(0)
@@ -164,7 +220,7 @@ private class ModuleGenerator(
                 }
                 name("memory")
                 bytes(2, 0)
-                globals.indices.forEach { index ->
+                exportedGlobals.forEach { index ->
                     name("g$index")
                     byte(3)
                     unsigned(index)
@@ -173,10 +229,16 @@ private class ModuleGenerator(
             section(9) {
                 // The elements after the segment stay null.
                 val count = random.nextInt(tableSize + 1)
-                bytes(1, 0, I32_CONST, 0, END)
+                bytes(2, 0, I32_CONST, 0, END)
                 unsigned(count)
                 repeat(count) { unsigned(random.nextInt(functions.size + 1)) }
+                bytes(5, Kind.ANY.heap, PASSIVE_ELEMENTS)
+                repeat(PASSIVE_ELEMENTS) {
+                    constant(Kind.ANY)
+                    byte(END)
+                }
             }
+            section(12) { unsigned(2) }
             section(10) {
                 unsigned(bodies.size)
                 bodies.forEach { body ->
@@ -185,15 +247,34 @@ private class ModuleGenerator(
                 }
             }
             section(11) {
-                bytes(1, 0, I32_CONST)
+                bytes(2, 0, I32_CONST)
                 signed(random.nextInt(1000).toLong())
                 byte(END)
                 nested { repeat(random.nextInt(200)) { byte(random.nextInt()) } }
+                byte(1)
+                nested { repeat(PASSIVE_BYTES) { byte(random.nextInt()) } }
             }
         }
-        return GeneratedModule(module.toByteArray(), functions, globals.size)
+        return GeneratedModule(module.toByteArray(), functions, exportedGlobals, usesObjects)
     }
 
+    private fun Bytes.composite(kind: Kind) {
+        when (kind) {
+            Kind.NODE -> bytes(0x50, 0, 0x5F)
+            Kind.WIDE -> bytes(0x4F, 1, Kind.NODE.heap, 0x5F)
+            else -> byte(0x5E)
+        }
+        val fields = fields(kind)
+        if (kind in STRUCTS) unsigned(fields.size)
+        fields.forEach { field ->
+            if (field.packed == null) kind(field.kind) else byte(field.packed)
+            byte(1)
+        }
+    }
+
+    private fun Bytes.nothing(kind: Kind) = bytes(REF_NULL, kind.heap)
+
+    /** A constant expression. */
     private fun Bytes.constant(kind: Kind) {
         when (kind) {
             Kind.I32 -> {
@@ -211,6 +292,19 @@ private class ModuleGenerator(
             Kind.F64 -> {
                 byte(0x44)
                 fixed(float().toRawBits(), 8)
+            }
+            Kind.ANY -> if (chance(3)) {
+                constant(COMPOSITES.random(random))
+            } else {
+                constant(Kind.I32)
+                bytes(GC, 0x1C)
+            }
+            Kind.NODE, Kind.WIDE -> bytes(GC, 0x01, kind.heap)
+            Kind.EXCEPTION -> nothing(kind)
+            else -> {
+                byte(I32_CONST)
+                signed(random.nextInt(8, 20).toLong())
+                bytes(GC, 0x07, kind.heap)
             }
         }
     }
@@ -241,7 +335,7 @@ private class ModuleGenerator(
         private val labels = arrayListOf(signature.results)
         private var budget = random.nextInt(10, 160)
 
-        // Two more locals of each kind, which only the generator's own sequences use.
+        // One more local of each kind, which only the generator's own sequences use.
         private fun scratch(kind: Kind) = locals.size + kind.ordinal
 
         fun generate(): Bytes {
@@ -249,11 +343,11 @@ private class ModuleGenerator(
             signature.results.forEach(::expression)
             code.byte(END)
             val body = Bytes()
-            val own = locals.drop(signature.parameters.size) + Kind.entries
+            val own = locals.drop(signature.parameters.size) + if (usesObjects) Kind.entries else NUMBERS
             body.unsigned(own.size)
             own.forEach { kind ->
                 body.unsigned(1)
-                body.byte(kind.code)
+                body.kind(kind)
             }
             body.append(code)
             return body
@@ -288,12 +382,13 @@ private class ModuleGenerator(
 
         private fun blockType(results: List<Kind>) = when (results.size) {
             0 -> code.byte(0x40)
-            1 -> code.byte(results[0].code)
+            1 -> code.kind(results[0])
             else -> code.signed(type(Signature(emptyList(), results)).toLong())
         }
 
         private fun statement() {
             if (!spend()) return
+            if (usesObjects && chance(3)) return objectStatement()
             when (random.nextInt(20)) {
                 0, 1, 2 -> {
                     val index = locals.indices.randomOrNull(random) ?: return
@@ -334,8 +429,9 @@ private class ModuleGenerator(
 
         /** Leaves the enclosing block, function or module. Whatever follows is never run. */
         private fun leave() {
-            when (random.nextInt(5)) {
+            when (random.nextInt(7)) {
                 0 -> code.byte(0x00)
+                5, 6 -> tailCall()
                 1 -> {
                     signature.results.forEach(::expression)
                     code.byte(0x0F)
@@ -491,18 +587,421 @@ private class ModuleGenerator(
             index: Int,
             keep: Kind?,
         ) {
-            val callee = if (index == 0) types[hostType] else functions[index - 1]
+            val callee = if (index == 0) hostSignature else functions[index - 1]
             callee.parameters.forEach(::expression)
-            if (chance(5)) {
-                // Most often an element that is there. The type it finds is another matter.
-                expression(Kind.I32)
-                if (!chance(6)) code.bytes(I32_CONST, 3, 0x71)
-                op(0x11, if (index == 0) hostType else functionTypes[index - 1])
-                code.byte(0)
-            } else {
-                op(0x10, index)
-            }
+            callOperation(index, direct = 0x10, indirect = 0x11, reference = 0x14)
             settle(callee.results, keep)
+        }
+
+        private fun callOperation(
+            index: Int,
+            direct: Int,
+            indirect: Int,
+            reference: Int,
+        ) {
+            val type = if (index == 0) hostType else functionTypes[index - 1]
+            when {
+                chance(5) -> {
+                    // Most often an element that is there. The type it finds is another matter.
+                    expression(Kind.I32)
+                    mask(3, unlessOneIn = 6)
+                    op(indirect, type)
+                    code.byte(0)
+                }
+                // Only an exported function can be referred to.
+                index > 0 && chance(4) -> {
+                    if (chance(20)) op(REF_NULL, type) else op(0xD2, index)
+                    op(reference, type)
+                }
+                else -> op(direct, index)
+            }
+        }
+
+        private fun tailCall() {
+            val candidates = (0..functions.size).filter { index -> signature.results == if (index == 0) hostSignature.results else functions[index - 1].results }
+            val index = candidates.randomOrNull(random) ?: return code.byte(0x00)
+            (if (index == 0) hostSignature else functions[index - 1]).parameters.forEach(::expression)
+            callOperation(index, direct = 0x12, indirect = 0x13, reference = 0x15)
+        }
+
+        private fun mask(
+            bits: Int,
+            unlessOneIn: Int = 20,
+        ) {
+            if (chance(unlessOneIn)) return
+            code.byte(I32_CONST)
+            code.signed(bits.toLong())
+            code.byte(0x71)
+        }
+
+        private fun gc(
+            operation: Int,
+            vararg immediates: Int,
+        ) = code.bytes(GC, operation, *immediates)
+
+        private fun objectStatement() {
+            when (random.nextInt(17)) {
+                0, 1, 2 -> {
+                    val struct = STRUCTS.random(random)
+                    val field = fields(struct).indices.random(random)
+                    present(struct)
+                    expression(fields(struct)[field].kind)
+                    gc(0x05, struct.heap, field)
+                }
+                3, 4 -> {
+                    val array = ARRAYS.random(random)
+                    present(array)
+                    index()
+                    expression(fields(array).single().kind)
+                    gc(0x0E, array.heap)
+                }
+                5 -> {
+                    val array = ARRAYS.random(random)
+                    present(array)
+                    index()
+                    expression(fields(array).single().kind)
+                    index()
+                    gc(0x10, array.heap)
+                }
+                6 -> {
+                    val array = ARRAYS.random(random)
+                    repeat(2) {
+                        present(array)
+                        index()
+                    }
+                    index()
+                    gc(0x11, array.heap, array.heap)
+                }
+                7 -> {
+                    val array = ARRAYS.random(random)
+                    present(array)
+                    repeat(3) { index() }
+                    gc(if (array == Kind.REFERENCES) 0x13 else 0x12, array.heap, 1)
+                }
+                8, 9 -> objectTable()
+                10 -> {
+                    expression(Kind.I32)
+                    mask(tableSize.takeHighestOneBit() - 1)
+                    op(0xD2, random.nextInt(functions.size) + 1)
+                    code.bytes(0x26, 0)
+                }
+                11 -> {
+                    address()
+                    index()
+                    index()
+                    code.bytes(BULK, 8, 1, 0)
+                    if (chance(20)) code.bytes(BULK, 9, 1)
+                }
+                12 -> perhapsThrow(tags.indices.random(random))
+                else -> guarded()
+            }
+        }
+
+        /** Changes the table of references, whose size is from 8 to 12. */
+        private fun objectTable() {
+            when (random.nextInt(6)) {
+                0, 1 -> {
+                    index()
+                    expression(Kind.ANY)
+                    code.bytes(0x26, 1)
+                }
+                2 -> {
+                    expression(Kind.ANY)
+                    code.bytes(I32_CONST, random.nextInt(3), BULK, 15, 1, DROP)
+                }
+                3 -> {
+                    index()
+                    expression(Kind.ANY)
+                    index()
+                    code.bytes(BULK, 17, 1)
+                }
+                4 -> {
+                    repeat(3) { index() }
+                    code.bytes(BULK, 14, 1, 1)
+                }
+                else -> {
+                    repeat(3) { index() }
+                    code.bytes(BULK, 12, 1, 1)
+                    if (chance(20)) code.bytes(BULK, 13, 1)
+                }
+            }
+        }
+
+        /** Catches one tag, and perhaps every other, each to a block of its own. */
+        private fun guarded() {
+            val tag = tags.indices.random(random)
+            val keepsReference = chance(2)
+            val inner = if (keepsReference) tags[tag] + Kind.EXCEPTION else tags[tag]
+            val catchesAll = chance(2)
+            val outer = if (catchesAll && chance(2)) listOf(Kind.EXCEPTION) else emptyList()
+            for (results in listOf(outer, inner)) {
+                code.byte(0x02)
+                blockType(results)
+                labels.add(results)
+            }
+            code.byte(0x1F)
+            blockType(emptyList())
+            code.bytes(if (catchesAll) 2 else 1, if (keepsReference) 1 else 0, tag, 0)
+            if (catchesAll) code.bytes(if (outer.isEmpty()) 2 else 3, 1)
+            labels.add(emptyList())
+            repeat(random.nextInt(1, 4)) { statement() }
+            if (!chance(4)) perhapsThrow(if (chance(4)) tags.indices.random(random) else tag)
+            labels.removeLast()
+            code.byte(END)
+            for (results in listOf(inner, outer)) {
+                results.forEach(::expression)
+                labels.removeLast()
+                code.byte(END)
+                results.reversed().forEach { kind -> if (kind == Kind.EXCEPTION) throwAgain() else keepOrDrop(kind) }
+            }
+        }
+
+        private fun perhapsThrow(tag: Int) {
+            expression(Kind.I32)
+            code.byte(0x04)
+            blockType(emptyList())
+            labels.add(emptyList())
+            tags[tag].forEach(::expression)
+            op(0x08, tag)
+            labels.removeLast()
+            code.byte(END)
+        }
+
+        private fun throwAgain() {
+            if (chance(2)) return code.byte(DROP)
+            val exception = scratch(Kind.EXCEPTION)
+            op(0x22, exception)
+            code.bytes(IS_NULL, 0x45, 0x04, 0x40)
+            op(LOCAL_GET, exception)
+            code.bytes(0x0A, END)
+        }
+
+        private fun index() {
+            expression(Kind.I32)
+            mask(7)
+        }
+
+        /** Leaves a reference to a new object in place of a null one, nearly always. */
+        private fun present(kind: Kind) {
+            when (random.nextInt(12)) {
+                0 -> expression(kind)
+                1, 2, 3 -> {
+                    code.byte(0x02)
+                    blockType(listOf(kind))
+                    labels.add(listOf(kind))
+                    expression(kind)
+                    code.bytes(0xD6, 0)
+                    code.constant(kind)
+                    labels.removeLast()
+                    code.byte(END)
+                }
+                else -> {
+                    expression(kind)
+                    op(0x22, scratch(kind))
+                    code.bytes(IS_NULL, 0x04)
+                    blockType(listOf(kind))
+                    code.constant(kind)
+                    code.byte(0x05)
+                    op(LOCAL_GET, scratch(kind))
+                    code.byte(END)
+                    if (chance(4)) code.byte(0xD4)
+                }
+            }
+        }
+
+        private fun reference(kind: Kind) {
+            when (random.nextInt(6)) {
+                0 -> if (kind == Kind.ANY) anything() else cast(kind)
+                1 -> if (kind == Kind.NODE) {
+                    val struct = STRUCTS.random(random)
+                    present(struct)
+                    gc(0x02, struct.heap, 1)
+                } else {
+                    create(kind)
+                }
+                else -> create(kind)
+            }
+        }
+
+        private fun anything() {
+            when (random.nextInt(5)) {
+                0 -> {
+                    present(Kind.REFERENCES)
+                    index()
+                    gc(0x0B, Kind.REFERENCES.heap)
+                }
+                1 -> {
+                    present(Kind.NODE)
+                    gc(0x02, Kind.NODE.heap, 5)
+                }
+                2 -> {
+                    index()
+                    code.bytes(0x25, 1)
+                }
+                3 -> {
+                    expression(Kind.ANY)
+                    gc(0x1B)
+                    gc(0x1A)
+                }
+                else -> {
+                    expression(Kind.I32)
+                    gc(0x1C)
+                }
+            }
+        }
+
+        private fun create(kind: Kind) {
+            when (kind) {
+                Kind.ANY -> expression(COMPOSITES.random(random))
+                Kind.NODE, Kind.WIDE -> if (chance(5)) {
+                    code.constant(kind)
+                } else {
+                    fields(kind).forEach { field -> if (chance(3)) expression(field.kind) else leaf(field.kind) }
+                    gc(0x00, kind.heap)
+                }
+                else -> createArray(kind)
+            }
+        }
+
+        private fun createArray(kind: Kind) {
+            val element = fields(kind).single().kind
+            when (random.nextInt(6)) {
+                0 -> code.constant(kind)
+                1 -> {
+                    val length = random.nextInt(12)
+                    repeat(length) { leaf(element) }
+                    gc(0x08, kind.heap, length)
+                }
+                2 -> {
+                    repeat(2) { index() }
+                    gc(if (kind == Kind.REFERENCES) 0x0A else 0x09, kind.heap, 1)
+                }
+                else -> {
+                    expression(element)
+                    if (chance(4)) {
+                        // An array of 1,024 words or more has a place of its own.
+                        code.byte(I32_CONST)
+                        code.signed(random.nextInt(1018, 1030).toLong())
+                    } else {
+                        expression(Kind.I32)
+                        mask(if (chance(20)) 0x1FFF else 15, unlessOneIn = Int.MAX_VALUE)
+                    }
+                    gc(0x06, kind.heap)
+                }
+            }
+        }
+
+        private fun cast(kind: Kind) {
+            when (random.nextInt(8)) {
+                0 -> {
+                    expression(Kind.ANY)
+                    gc(if (chance(2)) 0x16 else 0x17, kind.heap)
+                }
+                1, 2, 3 -> {
+                    code.byte(0x02)
+                    blockType(listOf(kind))
+                    labels.add(listOf(kind))
+                    expression(Kind.ANY)
+                    gc(0x18, if (chance(2)) 3 else 1, 0, Kind.ANY.heap, kind.heap)
+                    code.byte(DROP)
+                    code.constant(kind)
+                    labels.removeLast()
+                    code.byte(END)
+                }
+                4, 5 -> {
+                    code.byte(0x02)
+                    blockType(listOf(Kind.ANY))
+                    labels.add(listOf(Kind.ANY))
+                    expression(Kind.ANY)
+                    gc(0x19, if (chance(2)) 3 else 1, 0, Kind.ANY.heap, kind.heap)
+                    op(LOCAL_SET, scratch(kind))
+                    leaf(Kind.ANY)
+                    labels.removeLast()
+                    code.bytes(END, DROP)
+                    op(LOCAL_GET, scratch(kind))
+                }
+                else -> {
+                    expression(Kind.ANY)
+                    op(0x22, scratch(Kind.ANY))
+                    gc(if (chance(2)) 0x14 else 0x15, kind.heap)
+                    code.byte(0x04)
+                    blockType(listOf(kind))
+                    op(LOCAL_GET, scratch(Kind.ANY))
+                    gc(0x17, kind.heap)
+                    code.byte(0x05)
+                    code.constant(kind)
+                    code.byte(END)
+                }
+            }
+        }
+
+        /** Reads a number of [kind] from an object, or about one. */
+        private fun observe(kind: Kind) {
+            if (kind == Kind.I32 && chance(2)) return question()
+            val (holder, position) = COMPOSITES.flatMap { holder -> fields(holder).indices.map { position -> holder to position } }
+                .filter { (holder, position) -> fields(holder)[position].kind == kind }
+                .random(random)
+            val packed = fields(holder)[position].packed != null
+            present(holder)
+            if (holder in STRUCTS) {
+                gc(
+                    if (!packed) {
+                        0x02
+                    } else if (chance(2)) {
+                        0x03
+                    } else {
+                        0x04
+                    },
+                    holder.heap,
+                    position,
+                )
+            } else {
+                index()
+                gc(
+                    if (!packed) {
+                        0x0B
+                    } else if (chance(2)) {
+                        0x0C
+                    } else {
+                        0x0D
+                    },
+                    holder.heap,
+                )
+            }
+        }
+
+        private fun question() {
+            when (random.nextInt(6)) {
+                0 -> {
+                    expression((COMPOSITES + Kind.ANY).random(random))
+                    code.byte(IS_NULL)
+                }
+                1 -> {
+                    repeat(2) { expression(COMPOSITES.random(random)) }
+                    code.byte(0xD3)
+                }
+                2 -> {
+                    present(ARRAYS.random(random))
+                    gc(0x0F)
+                }
+                3 -> code.bytes(BULK, 16, 1)
+                4 -> {
+                    expression(Kind.ANY)
+                    op(0x22, scratch(Kind.ANY))
+                    gc(0x14, I31)
+                    code.bytes(0x04, 0x7F)
+                    op(LOCAL_GET, scratch(Kind.ANY))
+                    gc(0x16, I31)
+                    gc(if (chance(2)) 0x1D else 0x1E)
+                    code.byte(0x05)
+                    code.constant(Kind.I32)
+                    code.byte(END)
+                }
+                else -> {
+                    expression(Kind.ANY)
+                    gc(if (chance(2)) 0x14 else 0x15, COMPOSITES.random(random).heap)
+                }
+            }
         }
 
         private fun settle(
@@ -526,7 +1025,11 @@ private class ModuleGenerator(
                 leaf(kind)
                 return
             }
-            when (random.nextInt(16)) {
+            if (kind == Kind.EXCEPTION) return leaf(kind)
+            val choice = random.nextInt(16)
+            if (kind.isReference && choice in 3..11) return reference(kind)
+            if (usesObjects && !kind.isReference && choice in 3..11 && chance(3)) return observe(kind)
+            when (choice) {
                 0, 1, 2 -> leaf(kind)
                 3, 4, 5, 6 -> binary(kind)
                 7 -> unary(kind)
@@ -537,7 +1040,12 @@ private class ModuleGenerator(
                     expression(kind)
                     expression(kind)
                     expression(Kind.I32)
-                    code.byte(0x1B)
+                    if (kind.isReference) {
+                        code.bytes(0x1C, 1)
+                        code.kind(kind)
+                    } else {
+                        code.byte(0x1B)
+                    }
                 }
                 13 -> {
                     expression(Kind.I32)
@@ -549,7 +1057,7 @@ private class ModuleGenerator(
                     code.byte(END)
                 }
                 14 -> {
-                    val candidates = (0..functions.size).filter { index -> kind in if (index == 0) types[hostType].results else functions[index - 1].results }
+                    val candidates = (0..functions.size).filter { index -> kind in if (index == 0) hostSignature.results else functions[index - 1].results }
                     val index = candidates.randomOrNull(random)
                     if (index == null) leaf(kind) else call(index, kind)
                 }
@@ -572,6 +1080,7 @@ private class ModuleGenerator(
                 local != null && !chance(3) -> op(LOCAL_GET, local)
                 global != null && chance(2) -> op(0x23, global)
                 kind == Kind.I32 && chance(8) -> code.bytes(0x3F, 0)
+                kind.isReference && chance(3) -> code.nothing(kind)
                 else -> code.constant(kind)
             }
         }
@@ -599,6 +1108,7 @@ private class ModuleGenerator(
                     code.byte(random.nextInt(0xA0, 0xA7))
                     replaceNaN(kind)
                 }
+                else -> error("not a number")
             }
         }
 
@@ -615,11 +1125,12 @@ private class ModuleGenerator(
                     code.byte(random.nextInt(0x99, 0xA0))
                     replaceNaN(kind)
                 }
+                else -> error("not a number")
             }
         }
 
         private fun compare() {
-            val kind = kind()
+            val kind = NUMBERS.random(random)
             expression(kind)
             if (kind == Kind.I32 && chance(4)) {
                 code.byte(0x45)
@@ -635,7 +1146,7 @@ private class ModuleGenerator(
                     Kind.I32 -> random.nextInt(0x46, 0x50)
                     Kind.I64 -> random.nextInt(0x51, 0x5B)
                     Kind.F32 -> random.nextInt(0x5B, 0x61)
-                    Kind.F64 -> random.nextInt(0x61, 0x67)
+                    else -> random.nextInt(0x61, 0x67)
                 },
             )
         }
@@ -655,7 +1166,7 @@ private class ModuleGenerator(
                     Kind.I32 -> listOf(0x28, 0x2C, 0x2D, 0x2E, 0x2F).random(random)
                     Kind.I64 -> listOf(0x29, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35).random(random)
                     Kind.F32 -> 0x2A
-                    Kind.F64 -> 0x2B
+                    else -> 0x2B
                 },
             )
             memoryArgument()
@@ -689,6 +1200,13 @@ private class ModuleGenerator(
         const val I32_CONST = 0x41
         const val LOCAL_GET = 0x20
         const val LOCAL_SET = 0x21
+        const val REF_NULL = 0xD0
+        const val IS_NULL = 0xD1
+        const val GC = 0xFB
+        const val BULK = 0xFC
+        const val I31 = 0x6C
+        const val PASSIVE_ELEMENTS = 12
+        const val PASSIVE_BYTES = 100
 
         val FLOATS = listOf(
             0.0,
