@@ -5,8 +5,8 @@ loaded: Kotlin/Native `linuxX64`, and GraalVM native images?
 
 **Yes, and a Kotlin backend is the route to take.** The prototype compiles all of Harper (3,732 functions, 8.4 MB of
 Wasm) in about 1.1 s on one core, and runs it 20 times faster than the Kotlin/Native interpreter with identical output.
-It is 2,400 lines of Kotlin with no dependency. The largest open questions are its security maturity and the Wasm GC
-support that plugins built with Kotlin need.
+It was 2,400 lines of Kotlin with no dependency. The largest open question is its security maturity. Later work, including Wasm
+GC, Windows and macOS, is in [NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
 
 ## Results
 
@@ -31,12 +31,12 @@ with the 45 s, 64 s and 6 s measured earlier in Hammer. The interpreter column i
 | Machine code | 14.9 MB (18.2 MB without registers) |
 | Peak memory of a process that compiles it | 425 MB |
 
-Lowering is single threaded, does every function twice (once to weigh its slots), and has not been profiled.
+This is one thread, which lowers every function twice (once to weigh its slots). On a JVM, six take a third as long.
 
 ### Correctness
 
 - The official spec suite passes on `linuxX64` with register allocation on and off: 263 scripts, in which 1,614 modules
-  run as machine code and 333 fall back.
+  ran as machine code and 333 fell back. Since GC support, 1,860 run and 87 fall back.
 - Further tests compare machine code with the interpreter where the suite does not reach: random arguments beyond the
   registers, traps, stack exhaustion, host exceptions crossing generated frames, re-entry, a host rewriting a table,
   fuel running out at the same point for each of 51 budgets, and another thread interrupting a loop.
@@ -50,8 +50,8 @@ dropped, because CIR keeps them outside the instruction stream.
 
 | Module | |
 | --- | --- |
-| `compiler/backend-native` | Common Kotlin. CIR to position independent x86_64 bytes, for the System V or Windows calling convention |
-| `runtime-native` | `linuxX64`. Maps the code, binds it to an instance, `compile` and `instance`, tests, benchmark |
+| `compiler/backend-native` | Common Kotlin. CIR to position independent bytes: x86_64 for the System V or Windows convention, and arm64 |
+| `runtime-native` | The JVM on Linux, Windows and macOS, and Kotlin/Native on Linux. Maps the code, binds it to an instance, `compile` and `instance`, tests, benchmark |
 
 It reuses CIR, `backend-analysis` (whose "forms" reduce about 700 opcodes to a handful of shapes) and the
 `CompiledFunction` hook that `chasm-jit` installs through. `backend-abi` and `backend-analysis` gained native targets,
@@ -68,8 +68,8 @@ which needed three small changes to JVM-only code.
 - A module is compiled whole or not at all; anything unsupported means the interpreter, with the reasons reported.
 
 Supported: integers, floats and conversions, locals, globals, control flow, one memory including bulk copy and fill,
-direct, indirect and host calls, multiple results, fuel, interrupts. Not supported: references and GC, exceptions, tail calls, table
-instructions, `memory.init`, multiple memories.
+direct, indirect and host calls, multiple results, fuel, interrupts, references and GC, exceptions, tail calls and table
+instructions. Not supported: multiple memories and wide arithmetic.
 
 To reproduce:
 
@@ -117,12 +117,10 @@ time and calls its output through FFM from Java 25, which supports the GraalVM h
 - **Linux:** none met. Code is mapped writable, then made executable, and is never both. SELinux policies that deny
   `execmem` or `execmod` were not tested. [Flathub's requirements](https://docs.flathub.org/docs/for-app-authors/requirements)
   mention no restriction.
-- **macOS:** the hardened runtime needs the
-  [`allow-jit`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-jit)
-  entitlement and `MAP_JIT`, and Apple silicon needs
-  [`pthread_jit_write_protect_np`](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
-  around writes. An Apple engineer on the developer forums says the Mac App Store does
-  not restrict JIT; confirm that before relying on it.
+- **macOS:** works on a JVM. Code is written, then made executable. The hardened runtime allows that only with
+  [`allow-unsigned-executable-memory`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-unsigned-executable-memory).
+  `allow-jit` covers only `MAP_JIT` memory, which cannot be used from inside a JVM (milestone 5 of the plan). Whether the Mac
+  App Store accepts that entitlement is not known.
 - **Windows:** works on a JVM, not yet tried in an image: `VirtualAlloc` and `VirtualProtect`, the Windows x64 calling convention at the
   entry and helper, and stack probes. [Arbitrary Code Guard](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_dynamic_code_policy)
   blocks it only in processes that opt in. For MSIX, whether a full trust app needs the
@@ -157,16 +155,14 @@ things: `call_indirect` (2,565 sites), `memory.copy` (3,576) and `memory.fill` (
 
 To run it inside Hammer:
 
-1. **A disk cache.** It saves about 1 s for each load of Harper. `NativeCode` is a byte array and three int arrays.
+1. **A disk cache.** Done: see milestone 7 of [NATIVE_CODEGEN_PLAN.md](NATIVE_CODEGEN_PLAN.md).
 2. **Hammer's glue:** a `ModuleCompiler` for `linuxX64` in `plugins/wasmhost`.
 
 The memory, table and stack limits are enforced by the store and the shared accounting. Only the default limits have been
 tested here.
 
-Other plugins: all six built with Rust compile whole (Harper, LanguageTool, name checker, plaintext, simple grammar and
-style). The nine built with Kotlin/Wasm do not, because nearly every function handles GC references. The collector finds
-those on Chasm's value stack, so generated code must keep them there, or publish them before anything that can allocate,
-as the JVM backend does. That is the largest single piece of remaining work.
+Every other plugin compiles whole too: the six built with Rust, and the nine built with Kotlin/Wasm since milestone 6 of the
+plan.
 
 ## Could a GraalVM image run the same code?
 

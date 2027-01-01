@@ -9,8 +9,7 @@ settings, with the same output as the interpreter, and anything unsupported stil
 ## What shapes the plan
 
 1. **GC is easier than the spike said, for Hammer.** Hammer uses `GCStrategy.ARENA`, which frees objects when a call
-   returns and never during it. Compiled code then has no roots to report. Only `TRADITIONAL` stores need that, and
-   they can keep the interpreter at first.
+   returns and never during it. Compiled code then has no roots to report. Only `TRADITIONAL` stores need that.
 2. **The hard part of GC is speed.** Objects live in Kotlin `LongArray`s that generated code cannot address. Going through
    the helper for each field read would be correct but slow, so the heap's words must move to native memory.
 3. **Three targets need one lowering.** The spike writes x86_64 directly from about 200 places. Copying that for arm64 would
@@ -113,7 +112,7 @@ end the process. Not tried.
 ### 4. One lowering, then Windows x64 (done 2026-12-31, except in Hammer on Windows)
 
 - **The split.** `compiler/backend-native` has one `FunctionLowerer` for frames, slots, copies, traps, control flow and calls.
-  A `Machine` gives it registers, an entry stub and about 20 operations, and arm64 will be the next one. The x86_64 code for
+  A `Machine` gives it registers, an entry stub and about 20 operations. The x86_64 code for
   Linux is byte-identical to before in 3,984 modules, each compiled with all 16 combinations of options.
 - **Windows convention.** `NativeTarget.X64_WINDOWS` differs where the code meets C: argument registers, 32 bytes of shadow
   space, and RSI and RDI saved. A frame of nearly a page or more touches each of its pages in order.
@@ -131,61 +130,103 @@ The same 1,614 modules compile there, and 5,000 fuzzed modules showed no differe
 
 **Still to do, on Windows:** the plugin comparison, then Harper in the Windows image, and an MSIX build.
 
-### 5. arm64, then macOS
+### 5. arm64, then macOS (done 2026-12-31, except in a signed Hammer)
 
-- **An arm64 implementation** of the machine operations, tested on `linuxArm64` under the emulator. Points that differ:
-  division does not trap, so zero and overflow are checked; population count goes through a vector register; immediates
-  and offsets are shorter; conditional branches reach 1 MB, which Harper's largest functions must be checked against; the
-  instruction cache must be flushed.
-- **macOS:** `MAP_JIT`, `pthread_jit_write_protect_np` around writes, `sys_icache_invalidate`, 16 KB pages, and x18 left
-  alone. The host app needs the `allow-jit` entitlement.
-- These go in the JVM target of `runtime-native`. The writing and flushing must happen on one thread with no JVM code between, so may need a
-  small precompiled function.
+- **An arm64 machine** beside the x86_64 one. Division checks for zero and overflow, as the processor does not trap. A
+  conditional branch reaches 1 MB, so a function that may be larger is lowered with longer ones.
+- **macOS** writes code to ordinary memory and then makes it executable, as the other systems do. `MAP_JIT` does not work
+  inside a JVM: a thread that may write such memory cannot run HotSpot's own code, and the system function that avoids
+  this cannot be found at run time. Apple documents `allow-unsigned-executable-memory` for this. On CI's Macs a hardened,
+  ad hoc signed image also ran machine code with `allow-jit` alone, but they may enforce less than a user's Mac, so Hammer
+  should ask for both until that is tried. Where the system refuses, modules are interpreted.
 
-**Tests:** the emulated suite on every change; the suite, plugins and benchmarks on a JVM on a real Mac; one signed, notarised build
-and one Mac App Store build that start and run Harper.
+**Tested:** the suite and plugins on Linux arm64 under the emulator, and the JVM tests on real arm64 Macs and Linux machines
+in CI, with registers on and off.
 
-### 6. GC for the Kotlin plugins
+**A GraalVM image on macOS**, hardened and built with the same GraalVM as Hammer, compiles and runs CoreMark in CI: 13,256 with
+registers and 11,271 when metered. The runs with interrupts and interpreted reported 0, most likely because CoreMark's timed
+part fell short of the 10 seconds it demands, so there is no score for them.
 
-- **6a. Complete, not fast.** References as ordinary slots; structs, arrays, casts, `call_ref`, `memory.init`, table
-  instructions and tail calls, through the helper wherever that is simplest. Refuse GC modules in `TRADITIONAL` stores.
-- **6b. Exceptions.** Entering a `try` region records a handler (stack pointer and resume address) in the context block. A
-  throw, or a call out that raised, jumps to the newest matching one.
-- **Gate:** all nine plugins match the interpreter. Measure them.
-- **6c. Fast.** Move the heap's object words to native memory, on the JVM too, behind the current heap class, then read and write
-  fields, lengths and elements inline, and test common casts inline. Allocation stays in the helper unless it dominates.
-- **6d. `TRADITIONAL`,** only if someone needs it: publish references to a native root stack that the collector also
-  scans, using the root analyses in `backend-analysis`.
+**Not tested:** a signed and notarised build, a Mac App Store build, and Harper in Hammer on a Mac. They need a Mac and a signing
+identity.
 
-**Tests:** the suite's GC and exception scripts must stop falling back. Hosts that call back in need care, since a nested call
-returning must not free what its caller's compiled frames still hold.
+### 6. GC for the Kotlin plugins (done 2026-12-31)
 
-### 7. Ship in Hammer
+All nine Kotlin plugins compile, and give the interpreter's output. Third call in a GraalVM image on Linux, under Hammer's
+store settings, on a Ryzen 9 7950X:
 
-- A disk cache keyed by module hash, `NativeAbi.VERSION`, target, CPU features and fuel setting, in a folder plugins cannot
-  write. A damaged or mismatched entry is recompiled.
-- Lowering on several threads, and compiling in the background while the interpreter serves the first call.
-- A `ModuleCompiler` for the GraalVM image, a setting, and a log line when a plugin falls back.
-- `wasmhost`'s tests run with every plugin compiled.
+| Plugin | Interpreted | Compiled |
+| --- | --- | --- |
+| reading-level | 1,434 ms | 245 ms |
+| ao3 | 786 ms | 205 ms |
+| bare-markdown | 325 ms | 71 ms |
+| fantasy-names | 21.8 ms | 5.7 ms |
+| mcp | 20.2 ms | 9.4 ms |
+| first-meeting | 10.5 ms | 2.2 ms |
+| scifi-names | 5.8 ms | 1.4 ms |
+| real-names | 1.03 ms | 0.20 ms |
+| character-interview | 0.58 ms | 0.10 ms |
 
-## Order
+- **Objects.** The heap's words are in native memory on a JVM, and in arrays that do not move on Kotlin/Native. Generated code
+  reads and writes fields, elements and lengths itself. Allocation, bulk operations and the first test of each type go
+  through the helper.
+- **Casts.** Each cast remembers its answer for each type it has seen, in one byte.
+- **Globals.** Kotlin modules have 1,200 to 1,500 globals, and copying them at each host call took most of the time. Those that a
+  module neither imports nor exports now stay in native memory. They are written back before a collection, or when a host
+  looks one up by index.
+- **Exceptions.** A `try` region records a handler in the frame. A throw, or a helper call that raised, jumps to the newest.
+- **`TRADITIONAL` stores work too.** The collector scans the stacks of generated code for anything that could be a reference,
+  so some garbage may live longer. Tests collect at every allocation, and fail if the scan is removed.
+- **Tail calls** use no stack, except to an import or another module's function, which is an ordinary call and then a return.
 
-0 to 4 run in sequence. 5 and 6 are independent once 4 is done: 5 first gives Mac users Harper, 6 first gives Linux and
-Windows users the Kotlin plugins. **5 first** is suggested, as Harper is the plugin known to be slow.
+The interpreter's heap on a JVM is as fast as before: field and element reads and writes, allocation and collection were each
+within the variation between runs.
+
+**Still interpreted:** 87 of the suite's 1,947 modules: 85 have several memories and 2 use wide arithmetic.
+
+In CI, macOS, Windows and arm64 Linux each compiled 1,860 of the suite's modules, with registers on and off.
+
+### 7. Ship in Hammer (done 2026-12-31 on a copy of Hammer, which has not taken the change)
+
+- **Fuzzing** now covers objects, exceptions, tables of references and tail calls, under every collection strategy. Four bugs
+  planted in the compiler and runtime were each found within 2,400 modules. It found four real ones, all fixed:
+  - The validator refused `return_call_ref` with results of different types.
+  - A collection freed objects held by the callers of a host function that called back in.
+  - A collection freed objects that interpreted code held after a call had returned. Hammer avoids `TRADITIONAL` because it
+    "corrupts live Kotlin/Wasm objects", which this may be.
+  - Compiled code gave no trace when the guest heap was full.
+- **`compileInParallel`** uses up to 6 threads and generates the same bytes as `compile`.
+- **`save` and `loadCompilation`** turn code into bytes and back. Code is refused if it is damaged, or for another module,
+  target, `NativeAbi.VERSION` or set of options. CPU features are not in the key, as the code needs the same ones everywhere
+  and they are checked at run time. The checksum is no defence against someone who can write the file.
+- **A test pins the generated code** of 200 modules for each target, so that it cannot change without a new version.
+- **Hammer:** a `ModuleCompiler` for desktops on Java 22 or later, a file of code for each plugin outside what plugins can
+  write, a `compilePlugins` setting with no switch in the UI, and the log line that Android already had.
+
+| Best of 10 on a JVM, Ryzen 9 7950X | One thread | 6 threads | Load |
+| --- | --- | --- | --- |
+| harper-grammar | 334 ms | 98 ms | 10.8 ms |
+| reading-level | 33 ms | 13.9 ms | 1.4 ms |
+| plaintext | 3.9 ms | 4.4 ms | 0.1 ms |
+
+**Dropped: interpreting while compiling.** Compiling for the first time in a process took at most 0.7 s, and loading at most
+18 ms, while Harper's first check takes 14 s interpreted. Waiting is faster, and needs no switch in the middle of a module.
+
+**Hammer's own tests:** all 405 modules they load were compiled. 11 of 240 tests fail, and the same 11 fail in Hammer as it is,
+since the plugins they ran were built from other sources. Three tests of cancelling needed more work to cancel, as compiled
+calls finished first.
+
+**ProGuard**, which Hammer's release build uses, removed the function that generated code calls. `runtime-native` now ships the
+rule that keeps it, and plugins ran correctly after shrinking with Hammer's rules.
+
+**Not tested:** a packaged Hammer on any system, and the Android side of the changed interface. A fault in generated code would
+close Hammer, and its crash guard covers loading a plugin but not calling one.
 
 ## Risks
 
 | Risk | Sign | Response |
 | --- | --- | --- |
 | Calls through FFM are too slow for chatty plugins | Milestone 2 measurements | Batch host calls, or keep those plugins interpreted |
-| Moving the GC heap to native memory slows the interpreter or the JVM and Android backends | Existing GC benchmarks | Make storage selectable per store |
 | Store review rejects JIT on macOS or MSIX | Milestone 4 and 5 test builds | Interpret in store builds only |
 | Miscompilation lets a plugin escape | The fuzzer | Fix, or fall back to Wasmtime |
 | Upstream does not want this | Ask before milestone 4 | Keep it as separate modules on the fork |
-
-## Decision needed
-
-**Where do Windows and macOS tests run?** The repo's workflows already run both, but using them means pushing a branch to the
-fork. Otherwise real machines are needed. Not needed until milestone 4.
-
-GraalVM needs no installing: Hammer's image build has already downloaded one to `~/.gradle/nucleus/graalvm`.
