@@ -39,6 +39,11 @@ class TraceSites internal constructor(
     /** What kind of memory access failed at [site], if that is why it trapped. */
     fun access(site: Int): FailedAccess = FailedAccess.entries[accesses[site].toInt()]
 
+    internal fun write(writer: Writer) {
+        for (values in listOf(offsets, functions, positions, frameBytes)) writer.ints(values)
+        writer.bytes(accesses)
+    }
+
     internal class Builder {
         private val offsets = ArrayList<Int>()
         private val functions = ArrayList<Int>()
@@ -83,6 +88,13 @@ class TraceSites internal constructor(
     companion object {
         const val NONE = -1
 
+        /** What [write] wrote, or null if it cannot have. */
+        internal fun read(reader: Reader): TraceSites? {
+            val columns = List(4) { reader.ints() }
+            val accesses = reader.bytes()
+            val fits = columns.all { column -> column.size == accesses.size } && accesses.all { access -> access in FailedAccess.entries.indices }
+            return if (fits) TraceSites(columns[0], columns[1], columns[2], columns[3], accesses) else null
+        }
     }
 }
 

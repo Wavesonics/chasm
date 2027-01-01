@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.conventions.kmp)
     alias(libs.plugins.conventions.linting)
+    alias(libs.plugins.conventions.publishing)
 }
 
 kotlin {
@@ -51,4 +52,9 @@ kotlin {
 
 tasks.named<Test>("jvmTest") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+configure<PublishingConventionsExtension> {
+    name = "backend-native"
+    description = "A native machine code backend for the chasm compiler"
 }

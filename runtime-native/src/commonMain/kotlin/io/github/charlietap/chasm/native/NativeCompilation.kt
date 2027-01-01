@@ -5,8 +5,14 @@ import io.github.charlietap.chasm.ast.module.typeResolver
 import io.github.charlietap.chasm.compiler.backend.native.LoweringOptions
 import io.github.charlietap.chasm.compiler.backend.native.ModuleLowerer
 import io.github.charlietap.chasm.compiler.backend.native.NativeCode
+import io.github.charlietap.chasm.compiler.backend.native.NativeCodeIdentity
 import io.github.charlietap.chasm.compiler.backend.native.NativeLowering
+import io.github.charlietap.chasm.compiler.backend.native.NativeTarget
+import io.github.charlietap.chasm.compiler.backend.native.ParallelModuleLowerer
+import io.github.charlietap.chasm.compiler.backend.native.decodeNativeCode
+import io.github.charlietap.chasm.compiler.backend.native.encodeNativeCode
 import io.github.charlietap.chasm.compiler.frontend.ModuleCompiler
+import io.github.charlietap.chasm.compiler.frontend.ParallelModuleCompiler
 import io.github.charlietap.chasm.embedding.shapes.Module
 import io.github.charlietap.chasm.embedding.shapes._module
 
@@ -15,12 +21,20 @@ sealed interface NativeCompilation {
     /** Machine code that any number of instances, in any store, can share. */
     class Compiled internal constructor(
         internal val code: NativeCode,
-        val meterFuel: Boolean,
-        val interruptible: Boolean,
-        val traceable: Boolean,
+        internal val target: NativeTarget,
+        internal val options: LoweringOptions,
         internal val memory: ExecutableMemory,
     ) : NativeCompilation {
+        val meterFuel: Boolean get() = options.meterFuel
+        val interruptible: Boolean get() = options.interruptible
+        val traceable: Boolean get() = options.traceable
         val codeBytes: Int get() = code.bytes.size
+
+        /**
+         * The code in a form that [loadCompilation] takes back, for a host to keep. Only someone who may choose what the
+         * host runs should be able to change it. [moduleKey] is what the module is known by, such as a hash of its bytes.
+         */
+        fun save(moduleKey: ByteArray): ByteArray = encodeNativeCode(code, NativeCodeIdentity(target, options, moduleKey))
     }
 
     class Unsupported(
@@ -45,18 +59,64 @@ fun compile(
     interruptible: Boolean = false,
     traceable: Boolean = false,
 ): NativeCompilation {
-    obstacle()?.let { reason -> return NativeCompilation.Unsupported(mapOf(reason to 1), functions = 0) }
-    val target = conventionBridge?.target ?: checkNotNull(hostTarget)
+    unavailable()?.let { reason -> return reason }
+    val options = LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable)
+    val target = currentTarget()
     val ast = module._module()
-    val code = ModuleCompiler(ast, ast.typeResolver()).getOrElse { failure ->
-        return NativeCompilation.Unsupported(mapOf(failure.toString() to 1), functions = 0)
+    val code = ModuleCompiler(ast, ast.typeResolver()).getOrElse { failure -> return unsupported(failure.toString()) }
+    return install(ModuleLowerer(ast, code, target, options), target, options)
+}
+
+/** Does what [compile] does with several threads, of which the caller's is one. The code is the same. */
+suspend fun compileInParallel(
+    module: Module,
+    allocateRegisters: Boolean = true,
+    meterFuel: Boolean = false,
+    interruptible: Boolean = false,
+    traceable: Boolean = false,
+): NativeCompilation {
+    unavailable()?.let { reason -> return reason }
+    val options = LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable)
+    val target = currentTarget()
+    val ast = module._module()
+    val code = ParallelModuleCompiler(ast, ast.typeResolver(), compileExecutor).getOrElse { failure -> return unsupported(failure.toString()) }
+    return install(ParallelModuleLowerer(ast, code, target, options, compileExecutor, compileWorkers), target, options)
+}
+
+/**
+ * What [NativeCompilation.Compiled.save] saved, ready to run, or null if it has to be compiled again: it is damaged, another
+ * version of the compiler or another kind of machine made it, or it was compiled from another module or with other options.
+ */
+fun loadCompilation(
+    saved: ByteArray,
+    moduleKey: ByteArray,
+    allocateRegisters: Boolean = true,
+    meterFuel: Boolean = false,
+    interruptible: Boolean = false,
+    traceable: Boolean = false,
+): NativeCompilation.Compiled? {
+    if (obstacle() != null) return null
+    val options = LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable)
+    val target = currentTarget()
+    val code = decodeNativeCode(saved, NativeCodeIdentity(target, options, moduleKey)) ?: return null
+    return install(NativeLowering.Lowered(code), target, options) as? NativeCompilation.Compiled
+}
+
+private fun currentTarget(): NativeTarget = conventionBridge?.target ?: checkNotNull(hostTarget)
+
+private fun unavailable(): NativeCompilation.Unsupported? = obstacle()?.let(::unsupported)
+
+private fun unsupported(reason: String) = NativeCompilation.Unsupported(mapOf(reason to 1), functions = 0)
+
+private fun install(
+    lowering: NativeLowering,
+    target: NativeTarget,
+    options: LoweringOptions,
+): NativeCompilation = when (lowering) {
+    is NativeLowering.Lowered -> try {
+        NativeCompilation.Compiled(lowering.code, target, options, ExecutableMemory(lowering.code.bytes))
+    } catch (failure: IllegalStateException) {
+        unsupported(failure.message.orEmpty())
     }
-    return when (val lowering = ModuleLowerer(ast, code, target, LoweringOptions(allocateRegisters, meterFuel, interruptible, traceable))) {
-        is NativeLowering.Lowered -> try {
-            NativeCompilation.Compiled(lowering.code, meterFuel, interruptible, traceable, ExecutableMemory(lowering.code.bytes))
-        } catch (failure: IllegalStateException) {
-            NativeCompilation.Unsupported(mapOf(failure.message.orEmpty() to 1), functions = 0)
-        }
-        is NativeLowering.Unsupported -> NativeCompilation.Unsupported(lowering.reasons, lowering.functions)
-    }
+    is NativeLowering.Unsupported -> NativeCompilation.Unsupported(lowering.reasons, lowering.functions)
 }

@@ -6,6 +6,7 @@ plugins {
 
     alias(libs.plugins.conventions.kotlin)
     alias(libs.plugins.conventions.linting)
+    alias(libs.plugins.conventions.publishing)
     alias(libs.plugins.conventions.sweet)
 
     alias(libs.plugins.kotlinx.test.resources)
@@ -79,6 +80,8 @@ kotlin {
                 implementation(projects.executor.callCore)
                 implementation(projects.executor.instantiator)
                 implementation(projects.host)
+                implementation(projects.libs.parallel)
+                implementation(projects.libs.parallelCoroutines)
                 implementation(projects.memory)
                 implementation(projects.module)
                 implementation(projects.moduleDeclarations)
@@ -89,6 +92,7 @@ kotlin {
                 implementation(projects.runtime.type)
                 implementation(projects.runtime.value)
                 implementation(projects.typeSystem)
+                implementation(libs.kotlinx.coroutines.core)
                 implementation(libs.result)
             }
         }
@@ -121,17 +125,23 @@ kotlin {
             dependencies {
                 implementation(projects.ast)
                 implementation(projects.chasm)
+                implementation(projects.cir)
+                implementation(projects.compiler.backendNative)
+                implementation(projects.compiler.frontend)
                 implementation(projects.config)
                 implementation(projects.decoder)
+                implementation(projects.libs.parallel)
                 implementation(projects.runtime.core)
                 implementation(projects.typeSystem)
                 implementation(projects.test.fixture.typeSystem)
                 implementation(projects.runtime.address)
                 implementation(projects.runtime.value)
                 implementation(projects.validator)
+                implementation(libs.kotlinx.coroutines.test)
                 implementation(libs.kotlinx.io.core)
                 implementation(libs.kotlinx.serialization)
                 implementation(libs.kotlinx.test.resources)
+                implementation(libs.result)
                 implementation(libs.sweet.lib)
             }
         }
@@ -147,4 +157,9 @@ tasks.named<Test>("jvmTest") {
         else -> false
     }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+configure<PublishingConventionsExtension> {
+    name = "runtime-native"
+    description = "Compiles wasm modules to native machine code and instantiates them on Chasm's runtime"
 }

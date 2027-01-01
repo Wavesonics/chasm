@@ -169,10 +169,13 @@ class DifferentialFuzzTest {
         private val memory = exported.getValue("memory") as Memory
         private val globals = generated.globals.map { index -> exported.getValue("g$index") as Global }
 
+        private var collections = 0
+
         /** Fails for some arguments, and for others first collects garbage or enters the module again. */
         private fun host(argument: Int): Int {
             if (argument % 13 == 5) throw HostFunctionException("refused")
-            if (generated.usesObjects && argument % 3 == 0) gc(store).expect("the collection failed")
+            // Each collection reads the whole stack, which deep recursion makes long.
+            if (generated.usesObjects && argument % 3 == 0 && collections++ < MAXIMUM_COLLECTIONS) gc(store).expect("the collection failed")
             if (argument % 5 != 2 || nested || reentries == MAXIMUM_REENTRIES) return argument * 31 + 7
             nested = true
             reentries++
@@ -229,6 +232,7 @@ class DifferentialFuzzTest {
     private companion object {
         const val CALL_STACK_EXHAUSTED = "CallStackExhausted"
         const val DEFAULT_COUNT = 300
+        const val MAXIMUM_COLLECTIONS = 50
         const val CALLS = 8
         const val MAXIMUM_REENTRIES = 5
         const val FUEL = 2000L
