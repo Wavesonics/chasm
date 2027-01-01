@@ -20,7 +20,10 @@ internal sealed interface Location {
     }
 }
 
-internal class Label {
+internal class Label(
+    /** May end up too far away for a conditional branch, on a machine where that is limited. */
+    val distant: Boolean = false,
+) {
     var position: Int = UNPLACED
 
     /** Where the code refers to this label, until it is placed. */
@@ -39,7 +42,30 @@ internal abstract class Assembler {
     var size = 0
         private set
 
-    fun toByteArray(): ByteArray = bytes.copyOf(size)
+    fun toByteArray(): ByteArray = if (size == bytes.size) bytes else bytes.copyOf(size)
+
+    /** Makes room for [count] more bytes, and no more than that. */
+    fun reserve(count: Int) {
+        if (bytes.size < size + count) bytes = bytes.copyOf(size + count)
+    }
+
+    /** Copies what [other] holds, whose labels are not moved with it, and returns where it begins here. */
+    fun append(other: Assembler): Int {
+        reserve(other.size)
+        val start = size
+        other.bytes.copyInto(bytes, start, 0, other.size)
+        size += other.size
+        return start
+    }
+
+    /** Links what code appended at [start] refers to by [label] to [target]. */
+    fun linkAppended(
+        start: Int,
+        label: Label,
+        target: Int,
+    ) {
+        for (use in label.uses) link(start + use, target)
+    }
 
     fun byte(value: Int) {
         if (size == bytes.size) bytes = bytes.copyOf(size * 2)

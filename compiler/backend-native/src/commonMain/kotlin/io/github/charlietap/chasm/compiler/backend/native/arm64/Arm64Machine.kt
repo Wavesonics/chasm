@@ -43,7 +43,7 @@ internal object Arm64Machine : Machine {
 
     // A call reaches 128 MB. A conditional branch reaches 1 MB, and registers could make a function longer than its sizing said.
     override val maximumCodeBytes = 120 shl 20
-    override val nearFunctionBytes = 768 shl 10
+    override val conditionalReach = 768 shl 10
 
     private const val FRAME_POINTER = 29
 

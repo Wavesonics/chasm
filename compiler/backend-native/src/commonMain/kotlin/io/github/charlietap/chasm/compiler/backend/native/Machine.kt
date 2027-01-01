@@ -23,8 +23,8 @@ internal interface Machine {
     /** The most code that calls can reach across. */
     val maximumCodeBytes: Int
 
-    /** The longest function whose conditional branches need not be [FunctionTask.far]. */
-    val nearFunctionBytes: Int
+    /** How far a conditional branch reaches, with some to spare. */
+    val conditionalReach: Int
 
     fun assembler(): Assembler
 

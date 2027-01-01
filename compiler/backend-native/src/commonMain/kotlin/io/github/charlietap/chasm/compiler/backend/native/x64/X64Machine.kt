@@ -17,7 +17,7 @@ internal class X64Machine(
 ) : Machine {
     override val registers = X64_REGISTERS
     override val maximumCodeBytes = Int.MAX_VALUE
-    override val nearFunctionBytes = Int.MAX_VALUE
+    override val conditionalReach = Int.MAX_VALUE
 
     override fun assembler() = X64Assembler()
 

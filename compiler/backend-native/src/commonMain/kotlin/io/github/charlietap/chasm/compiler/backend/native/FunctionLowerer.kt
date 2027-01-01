@@ -45,7 +45,7 @@ import io.github.charlietap.chasm.type.NumberType
 /** One function to lower, and what it shares with the rest of its module. */
 internal class FunctionTask(
     val forms: InstructionForms,
-    val functions: List<Label>,
+    val functions: FunctionLabels,
     val exits: Exits,
     val requests: HelperRequests,
     val options: LoweringOptions,

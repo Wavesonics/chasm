@@ -218,16 +218,31 @@ class Arm64AssemblerTest {
     }
 
     @Test
-    fun `a conditional branch back beyond its reach goes through one that reaches further`() {
+    fun `a conditional branch to a distant label goes through one that reaches further`() {
         val assembler = Arm64Assembler()
-        val start = Label().also(assembler::place)
+        val start = Label(distant = true).also(assembler::place)
         repeat(1 shl 18) { assembler.ret() }
-        assembler.jumpIfZero(3, zero = true, wide = false, start)
         assembler.ret()
         assembler.jumpIf(Condition.EQUAL, start)
 
-        // cbz w3, #-0x100000; ret; then b.ne #8; b #-0x10000c
-        assertEquals("34800003 d65f03c0 54000041 17fbfffd", assembler.words().takeLast(4).joinToString(" "))
+        // b.ne #8; b #-0x100008
+        assertEquals("54000041 17fbfffe", assembler.words().takeLast(2).joinToString(" "))
+    }
+
+    @Test
+    fun `appended code is linked to where its labels turn out to be`() {
+        val appended = Arm64Assembler()
+        val outside = Label()
+        appended.jump(outside)
+        appended.jumpIf(Condition.EQUAL, outside)
+
+        val assembler = Arm64Assembler()
+        repeat(2) { assembler.ret() }
+        val start = assembler.append(appended)
+        assembler.linkAppended(start, outside, target = 0)
+
+        // ret; ret; b #-8; b.eq #-12
+        assertEquals("d65f03c0 d65f03c0 17fffffe 54ffffa0", assembler.words().joinToString(" "))
     }
 
     private fun Arm64Assembler.here() = Label().also(::place)

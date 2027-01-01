@@ -130,6 +130,8 @@ enum class HelperOperation {
 internal class HelperRequests {
     private val operations = LinkedHashMap<HelperRequest, Int>()
 
+    val count: Int get() = operations.size
+
     /** What to pass the helper for [request]. */
     fun operation(request: HelperRequest): Int = NativeAbi.FIRST_REQUEST - index(request)
 

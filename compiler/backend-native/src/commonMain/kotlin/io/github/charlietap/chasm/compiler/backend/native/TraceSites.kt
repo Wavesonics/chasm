@@ -61,6 +61,16 @@ class TraceSites internal constructor(
             accesses += access.ordinal.toByte()
         }
 
+        /** Adds the sites of code that was appended at [start]. */
+        fun append(
+            other: Builder,
+            start: Int,
+        ) {
+            for (site in other.offsets.indices) {
+                add(start + other.offsets[site], other.functions[site], other.positions[site], other.frameBytes[site], FailedAccess.entries[other.accesses[site].toInt()])
+            }
+        }
+
         fun build() = TraceSites(
             offsets.toIntArray(),
             functions.toIntArray(),
@@ -72,6 +82,7 @@ class TraceSites internal constructor(
 
     companion object {
         const val NONE = -1
+
     }
 }
 

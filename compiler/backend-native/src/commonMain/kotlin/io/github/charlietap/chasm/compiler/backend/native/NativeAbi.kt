@@ -9,7 +9,7 @@ package io.github.charlietap.chasm.compiler.backend.native
 object NativeAbi {
 
     /** Bumped whenever the generated code or this contract changes, so cached code is never run against another version. */
-    const val VERSION = 4
+    const val VERSION = 5
 
     /** The first byte of memory 0, which must not move while the module is instantiated. */
     const val MEMORY_BASE = 0

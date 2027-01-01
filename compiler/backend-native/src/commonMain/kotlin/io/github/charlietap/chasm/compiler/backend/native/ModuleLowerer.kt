@@ -9,8 +9,12 @@ import io.github.charlietap.chasm.cir.ReferenceInstruction
 import io.github.charlietap.chasm.cir.TableInstruction
 import io.github.charlietap.chasm.cir.TypeIndex
 import io.github.charlietap.chasm.compiler.backend.analysis.ModuleIndexSpaces
-import io.github.charlietap.chasm.compiler.backend.analysis.form.InstructionForms
 import io.github.charlietap.chasm.compiler.backend.analysis.form.tailCallArguments
+import io.github.charlietap.chasm.parallel.ParallelTaskExecutor
+import io.github.charlietap.chasm.parallel.WorkCursor
+import io.github.charlietap.chasm.parallel.availableParallelProcessors
+import io.github.charlietap.chasm.parallel.claimEach
+import io.github.charlietap.chasm.parallel.executeWorkers
 import io.github.charlietap.chasm.type.FunctionType
 import io.github.charlietap.chasm.type.ValueType
 import io.github.charlietap.chasm.cir.ValueType as LocalType
@@ -22,74 +26,34 @@ fun ModuleLowerer(
     target: NativeTarget,
     options: LoweringOptions = LoweringOptions(),
 ): NativeLowering {
-    val declarations = ModuleIndexSpaces(module)
-    val machine = machine(target)
-    val assembler = machine.assembler()
-    val unsupported = HashMap<String, Int>()
-    var unsupportedFunctions = 0
-
-    if (declarations.memoryCount > 1) unsupported["multiple memories"] = 1
-
-    val requests = HelperRequests()
-    val facts = moduleFacts(code, declarations)
-    val exit = Label()
-    machine.lowerEntry(assembler, exit)
-    val raised = if (code.functions.any { function -> function.exceptions != null }) Label() else exit
-    if (raised !== exit) {
-        assembler.place(raised)
-        machine.lowerRaise(assembler, exit)
-    }
-    val tracedExit = Label()
-    val traceSites = if (options.traceable) TraceSites.Builder() else null
-    if (options.traceable) {
-        assembler.place(tracedExit)
-        machine.lowerTracedExit(assembler, exit, raised)
-    }
-    val exits = Exits(exit, raised, tracedExit)
-
-    val labels = List(code.functions.size) { Label() }
-    // Code emitted only to be weighed must not leave its references on the labels the real code is linked by.
-    val sizingLabels = List(code.functions.size) { Label() }
-    val offsets = IntArray(code.functions.size)
-    code.functions.forEachIndexed { index, function ->
-        val forms = InstructionForms(function, declarations)
-        val guarded = if (function.exceptions == null) null else SlotAllocation.guarded(machine.registers)
-        // Far, so that it can be of any length, and is no shorter than the real code.
-        val sizing = machine.functionLowerer(
-            machine.assembler(),
-            FunctionTask(forms, sizingLabels, exits, requests, options, guarded ?: SlotAllocation.None, facts, far = true),
-        )
-        sizing.lower()
-        if (sizing.unsupported.isNotEmpty()) {
-            unsupportedFunctions++
-            sizing.unsupported.forEach { (reason, count) -> unsupported[reason] = (unsupported[reason] ?: 0) + count }
-        }
-        if (assembler.size > machine.maximumCodeBytes - sizing.assembler.size) unsupported["too much code"] = 1
-        if (unsupported.isEmpty()) {
-            assembler.align(FUNCTION_ALIGNMENT)
-            offsets[index] = assembler.size
-            assembler.place(labels[index])
-            val allocation = guarded ?: if (options.allocateRegisters) sizing.allocation() else SlotAllocation.None
-            val far = sizing.assembler.size > machine.nearFunctionBytes
-            machine.functionLowerer(
-                assembler,
-                FunctionTask(forms, labels, exits, requests, options, allocation, facts, traceSites, far),
-            ).lower()
-        }
-    }
-
-    return if (unsupported.isEmpty()) {
-        check(labels.all { label -> label.position != Label.UNPLACED }) { "function was never placed" }
-        val types = IntArray(offsets.size) { index -> code.functions[index].type.index }
-        NativeLowering.Lowered(
-            NativeCode(assembler.toByteArray(), entry = 0, offsets, types, declarations.globalCount - module.globals.size, requests.toList(), facts.holdsReferences, facts.usesObjects, facts.tailCallWords, traceSites?.build()),
-        )
-    } else {
-        NativeLowering.Unsupported(unsupported, unsupportedFunctions)
-    }
+    val lowering = ModuleLowering(module, code, target, options)
+    repeat(lowering.batchCount, lowering::measure)
+    if (lowering.plan()) repeat(lowering.batchCount, lowering::generate)
+    return lowering.finish()
 }
 
-private fun moduleFacts(
+/** Does what [ModuleLowerer] does, on several threads if the module is large enough. The result is the same to the byte. */
+suspend fun ParallelModuleLowerer(
+    module: Module,
+    code: CirModule,
+    target: NativeTarget,
+    options: LoweringOptions = LoweringOptions(),
+    taskExecutor: ParallelTaskExecutor,
+    availableProcessors: Int = availableParallelProcessors(),
+): NativeLowering {
+    val lowering = ModuleLowering(module, code, target, options)
+    val workers = lowering.workers(availableProcessors)
+
+    suspend fun forEachBatch(action: (Int) -> Unit) {
+        val cursor = WorkCursor(lowering.batchCount)
+        taskExecutor.executeWorkers(workers) { claimEach(cursor, action) }
+    }
+    forEachBatch(lowering::measure)
+    if (lowering.plan()) forEachBatch(lowering::generate)
+    return lowering.finish()
+}
+
+internal fun moduleFacts(
     code: CirModule,
     declarations: ModuleIndexSpaces,
 ): ModuleFacts {
@@ -121,6 +85,15 @@ class LoweringOptions(
     val traceable: Boolean = false,
 )
 
+/** The start of each function, by its index among those the module defines. */
+internal class FunctionLabels {
+    private val labels = HashMap<Int, Label>()
+
+    operator fun get(function: Int): Label = labels.getOrPut(function) { Label() }
+
+    fun forEach(action: (function: Int, label: Label) -> Unit) = labels.forEach { (function, label) -> action(function, label) }
+}
+
 /**
  * Where traps go: [plain] or, by a call, [traced], both with the outcome in [Registers.result]. A failure of the helper
  * goes to [raised] in case it is a Wasm exception, which is [plain] in a module without handlers.
@@ -130,5 +103,3 @@ internal class Exits(
     val raised: Label,
     val traced: Label,
 )
-
-private const val FUNCTION_ALIGNMENT = 16

@@ -27,6 +27,7 @@ kotlin {
             dependencies {
                 api(projects.ast)
                 api(projects.cir)
+                api(projects.libs.parallel)
 
                 implementation(projects.compiler.backendAbi)
                 implementation(projects.compiler.backendAnalysis)

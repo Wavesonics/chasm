@@ -106,9 +106,7 @@ internal class Arm64Assembler(
         opposite: Int,
         label: Label,
     ) {
-        // What every function shares is at the start of the code, so it can be out of reach of a short function too.
-        val outOfReach = label.position != Label.UNPLACED && label.position - size < -CONDITIONAL_REACH
-        if (far || outOfReach) {
+        if (far || label.distant) {
             int(reaching(instruction xor opposite, 2 * Int.SIZE_BYTES))
             jump(label)
         } else {
@@ -443,7 +441,6 @@ internal class Arm64Assembler(
         private const val BREAKPOINT = 0xD4200000.toInt()
         private const val JUMP = 0x14000000
         private const val CALL = 0x94000000.toInt()
-        private const val CONDITIONAL_REACH = 1 shl 20
         private const val ADDRESS = 0x10000000
         private const val MOVE_WIDE = 0xD2800000.toInt()
         private const val MOVE_INVERTED = 0x92800000.toInt()
