@@ -157,6 +157,9 @@ tasks.named<Test>("jvmTest") {
         else -> false
     }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Also limits the memory objects are in. Generated modules recurse while holding arrays, and twice as deep on arm64,
+    // where a thread's stack is 2 MB.
+    maxHeapSize = "2g"
 }
 
 configure<PublishingConventionsExtension> {
