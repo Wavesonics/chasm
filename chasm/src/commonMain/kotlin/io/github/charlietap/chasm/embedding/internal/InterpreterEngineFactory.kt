@@ -1,11 +1,9 @@
 package io.github.charlietap.chasm.embedding.internal
 
-import io.github.charlietap.chasm.parallel.ParallelTaskExecutor
-
 internal fun interpreterEngine(
     storeRuntime: StoreRuntime,
-    taskExecutor: ParallelTaskExecutor,
-    trapSources: TrapSources,
+    interpreted: ModuleCode,
+    code: (interpreted: ModuleCode) -> ModuleCode,
 ): InterpreterEngine {
 
     val heap = storeRuntime.store.heap
@@ -18,8 +16,8 @@ internal fun interpreterEngine(
 
     val engine = InterpreterEngine(
         storeRuntime = storeRuntime,
-        taskExecutor = taskExecutor,
-        trapSources = trapSources,
+        interpreted = interpreted,
+        code = code,
         binding = binding,
         heap = heap,
         heldReferences = heldReferences,

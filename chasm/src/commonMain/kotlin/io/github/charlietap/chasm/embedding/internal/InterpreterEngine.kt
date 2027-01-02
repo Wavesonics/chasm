@@ -33,7 +33,6 @@ import io.github.charlietap.chasm.host.HostFunction
 import io.github.charlietap.chasm.host.HostGcFieldInfo
 import io.github.charlietap.chasm.host.HostGcType
 import io.github.charlietap.chasm.host.UnsafeHostApi
-import io.github.charlietap.chasm.parallel.ParallelTaskExecutor
 import io.github.charlietap.chasm.reference.ArrayReference
 import io.github.charlietap.chasm.reference.ExceptionReference
 import io.github.charlietap.chasm.reference.FunctionReference
@@ -58,8 +57,8 @@ import io.github.charlietap.chasm.type.ext.definedType
 
 internal class InterpreterEngine(
     private val storeRuntime: StoreRuntime,
-    private val taskExecutor: ParallelTaskExecutor,
-    private val trapSources: TrapSources,
+    private val interpreted: ModuleCode,
+    private val code: (interpreted: ModuleCode) -> ModuleCode,
     private val binding: EngineBinding,
     private val heap: WasmHeap,
     private val heldReferences: HeldReferences,
@@ -156,6 +155,12 @@ internal class InterpreterEngine(
     override suspend fun instance(
         module: Module,
         imports: List<Import>,
+    ): ChasmResult<Instance, InstantiationError> = instance(module, imports, code)
+
+    suspend fun instance(
+        module: Module,
+        imports: List<Import>,
+        code: (interpreted: ModuleCode) -> ModuleCode,
     ): ChasmResult<Instance, InstantiationError> {
 
         val decoded = module._payload() as? DecodedModule
@@ -163,8 +168,7 @@ internal class InterpreterEngine(
 
         val installation = InterpreterModuleInstallation(
             decodedModule = decoded,
-            taskExecutor = taskExecutor,
-            trapSources = trapSources,
+            code = code(interpreted),
             handles = handles,
             heldReferences = heldReferences,
             heap = heap,

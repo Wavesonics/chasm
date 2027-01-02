@@ -1,11 +1,13 @@
 package io.github.charlietap.chasm.embedding.shapes
 
+import io.github.charlietap.chasm.InternalChasmApi
 import io.github.charlietap.chasm.config.ModuleConfig
 import io.github.charlietap.chasm.declarations.ModuleDeclarations
 import io.github.charlietap.chasm.module.ModuleDeclarationsFactory
 import io.github.charlietap.chasm.ast.module.Module as InternalModule
 
-internal class DecodedModule(
+@InternalChasmApi
+class DecodedModule internal constructor(
     val config: ModuleConfig,
     val module: InternalModule,
     val declarations: ModuleDeclarations,

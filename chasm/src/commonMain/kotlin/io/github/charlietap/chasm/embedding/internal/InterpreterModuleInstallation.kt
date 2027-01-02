@@ -5,8 +5,6 @@ import io.github.charlietap.chasm.config.RuntimeConfig
 import io.github.charlietap.chasm.embedding.diagnostic.TrapSource
 import io.github.charlietap.chasm.embedding.shapes.DecodedModule
 import io.github.charlietap.chasm.embedding.shapes.Importable
-import io.github.charlietap.chasm.executor.instantiator.ParallelModuleInstantiator
-import io.github.charlietap.chasm.parallel.ParallelTaskExecutor
 import io.github.charlietap.chasm.reference.ExceptionReference
 import io.github.charlietap.chasm.runtime.error.ModuleTrapError
 import io.github.charlietap.chasm.runtime.heap.WasmHeap
@@ -17,8 +15,7 @@ import io.github.charlietap.chasm.runtime.store.Store as RuntimeStore
 
 internal class InterpreterModuleInstallation(
     private val decodedModule: DecodedModule,
-    private val taskExecutor: ParallelTaskExecutor,
-    private val trapSources: TrapSources,
+    private val code: ModuleCode,
     private val handles: EngineHandles,
     private val heldReferences: HeldReferences,
     private val heap: WasmHeap,
@@ -33,7 +30,7 @@ internal class InterpreterModuleInstallation(
     }
 
     override fun trapSource(instance: ModuleInstance): TrapSource? {
-        return trapSources.trapSource(decodedModule, instance)
+        return code.trapSource(decodedModule, instance)
     }
 
     override fun thrown(): ExceptionReference {
@@ -45,13 +42,6 @@ internal class InterpreterModuleInstallation(
         runtime: RuntimeStore,
         imports: List<RuntimeImport>,
     ): Result<ModuleInstance, ModuleTrapError> {
-        return ParallelModuleInstantiator(
-            config = config,
-            store = runtime,
-            module = decodedModule.declarations,
-            imports = imports,
-            taskExecutor = taskExecutor,
-            codeInstaller = ParallelModuleCodeInstaller(decodedModule.module),
-        )
+        return code.instantiate(config, runtime, decodedModule, imports)
     }
 }

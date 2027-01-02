@@ -2,6 +2,7 @@ package io.github.charlietap.chasm.embedding.fixture
 
 import io.github.charlietap.chasm.compiler.frontend.diagnostic.TrapSourceLocator
 import io.github.charlietap.chasm.embedding.instance
+import io.github.charlietap.chasm.embedding.internal.InterpretedCode
 import io.github.charlietap.chasm.embedding.internal.InterpreterTrapSources
 import io.github.charlietap.chasm.embedding.internal.StoreRuntime
 import io.github.charlietap.chasm.embedding.internal.TrapSources
@@ -20,7 +21,7 @@ internal fun interpreterStore(
     runtime: RuntimeStore = store(),
     trapSources: TrapSources = InterpreterTrapSources(TrapSourceLocator()),
 ): Store {
-    return interpreterEngine(StoreRuntime(runtime), DefaultCoroutineParallelTaskExecutor, trapSources).store
+    return interpreterEngine(StoreRuntime(runtime), InterpretedCode(DefaultCoroutineParallelTaskExecutor, trapSources)) { interpreted -> interpreted }.store
 }
 
 internal suspend fun decodedModule(bytes: ByteArray): Module {

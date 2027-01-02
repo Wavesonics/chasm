@@ -33,6 +33,7 @@ internal class InterpreterInstance(
     }
 
     fun global(index: Int): Global {
+        module.beforeGlobalAccess?.invoke()
         return globals[index] ?: handles.global(module.globalAddresses[index]).also { global -> globals[index] = global }
     }
 
