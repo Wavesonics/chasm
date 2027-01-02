@@ -41,7 +41,9 @@ internal fun interpretFunctionAt(
     }
 }
 
-internal fun callFunction(
+/** Calls [function], which may be of any kind, with [values], and leaves its results there. */
+@InternalChasmApi
+fun callFunction(
     context: ExecutionContext,
     caller: ModuleInstance,
     function: FunctionInstance,

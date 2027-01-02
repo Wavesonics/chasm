@@ -23,10 +23,11 @@ fun MemoryAllocator(
     )
 }
 
-internal inline fun MemoryAllocator(
+@InternalChasmApi
+fun MemoryAllocator(
     store: Store,
     type: MemoryType,
-    crossinline memoryFactory: LinearMemoryFactory,
+    memoryFactory: LinearMemoryFactory,
 ): Address.Memory {
     val pages = LinearMemory.Pages(type.limits.min.toUInt())
     val limit = store.memoryPageLimit

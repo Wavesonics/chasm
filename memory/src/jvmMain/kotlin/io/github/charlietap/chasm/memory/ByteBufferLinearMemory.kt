@@ -33,6 +33,7 @@ internal const val MAX_JVM_MEMORY_BYTES = MAX_JVM_MEMORY_PAGES * LinearMemory.PA
 class ByteBufferLinearMemory(
     pages: LinearMemory.Pages,
     maximumPages: LinearMemory.Pages? = null,
+    private val backing: MemoryBacking = FileBacking,
 ) : LinearMemory, ByteBufferHostMemory {
 
     internal var mapping: ByteBuffer
@@ -62,7 +63,8 @@ class ByteBufferLinearMemory(
         val initialLogicalMemory: ByteBuffer
 
         try {
-            initialMapping = mapBackingFile(initialMaximumByteSize)
+            initialMapping = backing.map(initialMaximumByteSize)
+            backing.commit(initialMapping, 0, initialByteSize)
             initialLogicalMemory = bufferForSize(initialMapping, initialByteSize)
         } catch (error: PlatformOutOfMemoryError) {
             throw OutOfMemoryError(error.message, error)
@@ -92,6 +94,7 @@ class ByteBufferLinearMemory(
         }
 
         try {
+            backing.commit(mapping, previousByteSize, (nextByteSize - previousByteSize).toInt())
             replaceLogicalMemory(bufferForSize(mapping, nextByteSize.toInt()))
         } catch (error: PlatformOutOfMemoryError) {
             throw OutOfMemoryError(error.message, error)
@@ -313,37 +316,6 @@ class ByteBufferLinearMemory(
         private const val REPEATED_BYTE_MASK = 0x0101010101010101L
         private const val UNROLLED_BYTES = 4 * Long.SIZE_BYTES
 
-        private val FILE_MAPPING_OPTIONS = EnumSet.of(READ, WRITE, CREATE_NEW, SPARSE, DELETE_ON_CLOSE)
-        private val FILE_MAPPING_ATTRIBUTES = if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
-            arrayOf(PosixFilePermissions.asFileAttribute(EnumSet.of(OWNER_READ, OWNER_WRITE)))
-        } else {
-            emptyArray()
-        }
-
-        private fun mapBackingFile(byteSize: Int): ByteBuffer {
-            if (byteSize == 0) {
-                return ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
-            }
-
-            return openBackingFile().use { channel ->
-                channel.map(READ_WRITE, 0, byteSize.toLong()).order(ByteOrder.LITTLE_ENDIAN)
-            }
-        }
-
-        private fun openBackingFile(): FileChannel {
-            val directory = Path.of(System.getProperty("java.io.tmpdir"))
-            val random = ThreadLocalRandom.current()
-            while (true) {
-                val suffix = java.lang.Long.toUnsignedString(random.nextLong(), 16)
-                val path = directory.resolve("chasm-memory-$suffix.bin")
-                try {
-                    return FileChannel.open(path, FILE_MAPPING_OPTIONS, *FILE_MAPPING_ATTRIBUTES)
-                } catch (_: FileAlreadyExistsException) {
-                    // Retry with a new name without modifying the existing file.
-                }
-            }
-        }
-
         private fun duplicate(buffer: ByteBuffer): ByteBuffer = buffer.duplicate().order(buffer.order())
 
         private fun bufferForSize(
@@ -352,5 +324,46 @@ class ByteBufferLinearMemory(
         ): ByteBuffer = mapping
             .slice(0, byteSize)
             .order(ByteOrder.LITTLE_ENDIAN)
+    }
+}
+
+/** A sparse temporary file, whose pages take up space only once written to. */
+private object FileBacking : MemoryBacking {
+
+    private val FILE_MAPPING_OPTIONS = EnumSet.of(READ, WRITE, CREATE_NEW, SPARSE, DELETE_ON_CLOSE)
+    private val FILE_MAPPING_ATTRIBUTES = if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+        arrayOf(PosixFilePermissions.asFileAttribute(EnumSet.of(OWNER_READ, OWNER_WRITE)))
+    } else {
+        emptyArray()
+    }
+
+    override fun map(maximumBytes: Int): ByteBuffer {
+        if (maximumBytes == 0) {
+            return ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN)
+        }
+
+        return openBackingFile().use { channel ->
+            channel.map(READ_WRITE, 0, maximumBytes.toLong()).order(ByteOrder.LITTLE_ENDIAN)
+        }
+    }
+
+    override fun commit(
+        mapping: ByteBuffer,
+        offset: Int,
+        bytes: Int,
+    ) = Unit
+
+    private fun openBackingFile(): FileChannel {
+        val directory = Path.of(System.getProperty("java.io.tmpdir"))
+        val random = ThreadLocalRandom.current()
+        while (true) {
+            val suffix = java.lang.Long.toUnsignedString(random.nextLong(), 16)
+            val path = directory.resolve("chasm-memory-$suffix.bin")
+            try {
+                return FileChannel.open(path, FILE_MAPPING_OPTIONS, *FILE_MAPPING_ATTRIBUTES)
+            } catch (_: FileAlreadyExistsException) {
+                // Retry with a new name without modifying the existing file.
+            }
+        }
     }
 }

@@ -19,6 +19,7 @@ import io.github.charlietap.chasm.executor.invoker.FunctionInvoker
 import io.github.charlietap.chasm.runtime.error.ModuleTrapError
 import io.github.charlietap.chasm.runtime.instance.Import
 import io.github.charlietap.chasm.runtime.instance.ModuleInstance
+import io.github.charlietap.chasm.runtime.resource.allocation.MemoryAllocator
 import io.github.charlietap.chasm.runtime.store.Store
 import io.github.charlietap.chasm.type.table.ImportTypeMatcher
 
@@ -49,6 +50,37 @@ fun ModuleInstantiator(
     )
 }
 
+/** Gives the memories the module defines storage from [memoryAllocator]. */
+@InternalChasmApi
+fun ModuleInstantiator(
+    config: RuntimeConfig,
+    store: Store,
+    module: ModuleDeclarations,
+    imports: List<Import>,
+    memoryAllocator: MemoryAllocator,
+    codeInstaller: ModuleCodeInstaller,
+    startInvoker: FunctionInvoker,
+): Result<ModuleInstance, ModuleTrapError> {
+    return ModuleInstantiator(
+        config = config,
+        store = store,
+        module = module,
+        imports = imports,
+        codeInstaller = codeInstaller,
+        invoker = startInvoker,
+        compatibilityChecker = ::CompatibilityChecker,
+        partialAllocator = ::PartialModuleAllocator,
+        allocator = { context, instance, tableInitValues, installer ->
+            ModuleAllocator(context, instance, tableInitValues, installer, memoryAllocator)
+        },
+        typeAllocator = ::TypeAllocator,
+        dataPayloadPreparer = ::DataPayloadPreparer,
+        constantExpressionEvaluator = ::ConstantExpressionEvaluator,
+        tableInitializer = ::TableInitializer,
+        memoryInitializer = ::MemoryInitializer,
+    )
+}
+
 @InternalChasmApi
 fun ModuleInstantiator(
     config: RuntimeConfig,
@@ -63,16 +95,9 @@ fun ModuleInstantiator(
         store = store,
         module = module,
         imports = imports,
+        memoryAllocator = ::MemoryAllocator,
         codeInstaller = codeInstaller,
-        invoker = startInvoker,
-        compatibilityChecker = ::CompatibilityChecker,
-        partialAllocator = ::PartialModuleAllocator,
-        allocator = ::ModuleAllocator,
-        typeAllocator = ::TypeAllocator,
-        dataPayloadPreparer = ::DataPayloadPreparer,
-        constantExpressionEvaluator = ::ConstantExpressionEvaluator,
-        tableInitializer = ::TableInitializer,
-        memoryInitializer = ::MemoryInitializer,
+        startInvoker = startInvoker,
     )
 }
 
