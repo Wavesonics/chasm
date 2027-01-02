@@ -87,6 +87,7 @@ include(":compiler:backend-analysis")
 include(":compiler:backend-chasm")
 include(":compiler:backend-dex")
 include(":compiler:backend-class")
+include(":compiler:backend-native")
 include(":compiler:driver")
 include(":compiler:frontend")
 
