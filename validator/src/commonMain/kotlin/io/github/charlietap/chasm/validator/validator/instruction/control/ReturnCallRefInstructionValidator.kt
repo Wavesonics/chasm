@@ -12,7 +12,6 @@ import io.github.charlietap.chasm.validator.ext.functionType
 import io.github.charlietap.chasm.validator.ext.matches
 import io.github.charlietap.chasm.validator.ext.pop
 import io.github.charlietap.chasm.validator.ext.popValues
-import io.github.charlietap.chasm.validator.ext.popValuesForward
 import io.github.charlietap.chasm.validator.ext.pushValues
 import io.github.charlietap.chasm.validator.ext.resultType
 import io.github.charlietap.chasm.validator.ext.typeId
@@ -33,6 +32,6 @@ internal fun ReturnCallRefInstructionValidator(
     context.pop(TypeWord.concrete(id, nullable = true)).bind()
     context.popValues(functionType.parameters).bind()
     context.pushValues(functionType.results)
-    context.popValuesForward(resultType).bind()
+    context.popValues(resultType).bind()
     context.unreachable().bind()
 }

@@ -162,15 +162,6 @@ internal fun ModuleValidationContext.popAndReplaceValues(
     return popValues(expected, count).map { pushValues(expected, count) }
 }
 
-internal fun ModuleValidationContext.popValuesForward(expected: CanonicalResultType): Result<Unit, ModuleValidatorError> {
-    for (index in 0 until expected.size) {
-        if (!matches(popOrAbsent(), expected[index])) {
-            return Err(TypeValidatorError.TypeMismatch)
-        }
-    }
-    return Ok(Unit)
-}
-
 internal fun ModuleValidationContext.unreachable(): Result<Unit, ModuleValidatorError> {
     return labels.peek().map { label ->
         while (operands.depth() > label.operandsDepth) {
