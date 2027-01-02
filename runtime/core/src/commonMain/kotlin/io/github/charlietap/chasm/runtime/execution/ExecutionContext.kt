@@ -106,6 +106,7 @@ data class ExecutionContext(
 
     override fun global(module: RawHostModuleInstance, index: ModuleIndex.GlobalIndex): HostGlobal {
         val address = (module as ModuleInstance).globalAddresses[index.index]
+        module.beforeGlobalAccess?.invoke()
         return store.globals[address.address]
     }
 

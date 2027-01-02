@@ -6,6 +6,8 @@ import io.github.charlietap.chasm.gc.GarbageCollectedHeap
 import io.github.charlietap.chasm.gc.GcHostReferenceMarker
 import io.github.charlietap.chasm.gc.GcRootMarker
 import io.github.charlietap.chasm.gc.GuestHeapOutOfMemoryException
+import io.github.charlietap.chasm.gc.HeapSharing
+import io.github.charlietap.chasm.gc.HeapWords
 import io.github.charlietap.chasm.host.HostFunctionException
 import io.github.charlietap.chasm.host.HostGcFieldInfo
 import io.github.charlietap.chasm.host.HostGcType
@@ -87,6 +89,24 @@ class WasmHeap internal constructor(
     private var pendingExceptionReference = 0L
 
     var heldRoots: HeldRoots? = null
+
+    /** The frames of compiled code that is running and holds references outside the value stack. */
+    var compiledRoots: GcRootSource? = null
+
+    /** Above the runtime type of every object there can be so far. */
+    val runtimeTypeCount: Int get() = types.table.size
+
+    private val beforeCollection = ArrayList<() -> Unit>()
+
+    /** Has every collection run [action] before it looks at the store, to put back references that are kept elsewhere. */
+    fun beforeCollection(action: () -> Unit) {
+        beforeCollection += action
+    }
+
+    /** See [GarbageCollectedHeap.share]. */
+    fun share(addressOf: (HeapWords) -> Long): HeapSharing {
+        return garbageCollectedHeap.share(addressOf)
+    }
 
     override val allocatedBytes: Long
         get() = allocatedGuestBytes()
@@ -1074,6 +1094,9 @@ class WasmHeap internal constructor(
     }
 
     private fun visitGcRoots(store: Store, rootMarker: GcRootMarker) {
+        compiledRoots?.visitRoots(rootMarker)
+        beforeCollection.forEach { action -> action() }
+
         if (pendingExceptionReference != 0L) {
             rootMarker.markRoot(pendingExceptionReference)
         }

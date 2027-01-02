@@ -26,6 +26,27 @@ class InvocationException(val error: InvocationError) : Exception() {
     var compiledEntryCount: Int = 0
         private set
 
+    // Pairs of function address and compiled instruction, innermost first, for code whose frames no platform stack trace
+    // shows. A pair starting with [ENTERED_COMPILED_CODE] ends those of each entry the interpreter made.
+    private var compiledFrames: IntArray = NO_ENTRIES
+
+    var compiledFrameCount: Int = 0
+        private set
+
+    fun compiledFrameAddress(index: Int): Int = compiledFrames[index * 2]
+
+    fun compiledFramePosition(index: Int): Int = compiledFrames[index * 2 + 1]
+
+    fun ranCompiled(address: Int, position: Int): InvocationException {
+        if (compiledFrames.size < (compiledFrameCount + 1) * 2) {
+            compiledFrames = compiledFrames.copyOf(maxOf(INITIAL_ENTRIES, compiledFrames.size * 2))
+        }
+        compiledFrames[compiledFrameCount * 2] = address
+        compiledFrames[compiledFrameCount * 2 + 1] = position
+        compiledFrameCount++
+        return this
+    }
+
     fun at(ip: Int): InvocationException {
         if (faultIp == UNKNOWN_FAULT_IP) faultIp = ip
         return this
@@ -57,6 +78,7 @@ class InvocationException(val error: InvocationError) : Exception() {
 
     companion object {
         const val UNKNOWN_FAULT_IP = -1
+        const val ENTERED_COMPILED_CODE = -1
         const val NO_FAILED_ADDRESS = -1L
         private val NO_ENTRIES = IntArray(0)
         private const val INITIAL_ENTRIES = 8

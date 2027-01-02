@@ -22,4 +22,7 @@ data class ModuleInstance(
     var compiledFrames: CompiledFrames? = null
 
     var compiledInstance: Any? = null
+
+    /** Called before a host gets one of the globals, for compiled code that keeps their values elsewhere. */
+    var beforeGlobalAccess: (() -> Unit)? = null
 }

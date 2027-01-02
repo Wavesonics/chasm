@@ -9,15 +9,15 @@ import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_HOST
 import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_MASK
 import io.github.charlietap.chasm.runtime.encoder.RV_TYPE_STRUCT
 
-private const val PAGE_SHIFT = 11
-private const val PAGE_WORDS = 1 shl PAGE_SHIFT
+private const val PAGE_SHIFT = HeapSharing.PAGE_SHIFT
+private const val PAGE_WORDS = HeapSharing.PAGE_WORDS
 private const val PAGE_MASK = PAGE_WORDS - 1
 
 @InternalChasmApi
 const val MAXIMUM_FIXED_PAYLOAD_WORDS = PAGE_WORDS
 private const val DEFAULT_INITIAL_PAGE_DIRECTORY_CAPACITY = 16
 private const val DEFAULT_INITIAL_DESCRIPTOR_DIRECTORY_CAPACITY = 16
-private const val DEDICATED_ADDRESS_BIT = 1 shl 30
+private const val DEDICATED_ADDRESS_BIT = HeapSharing.DEDICATED_ADDRESS_BIT
 private const val DEDICATED_ID_MASK = DEDICATED_ADDRESS_BIT - 1
 private const val MAXIMUM_PAGE_COUNT = DEDICATED_ID_MASK ushr PAGE_SHIFT
 private const val DESCRIPTOR_KIND_BITS = 2
@@ -189,9 +189,9 @@ class GarbageCollectedHeap(
         arrayOfNulls<FixedDescriptor>(configuration.initialDescriptorDirectoryCapacity)
 
     // Logical page N owns arena words [(N - 1) * PAGE_WORDS, N * PAGE_WORDS).
-    private var payloadWords = LongArray(0)
+    private var payloadWords = HeapWords(0)
     private var allocatedSlotWords = 0L
-    private var dedicatedPayloads = arrayOfNulls<LongArray>(1)
+    private var dedicatedPayloads = arrayOfNulls<HeapWords>(1)
     private var dedicatedIds = IntArray(0)
     private var dedicatedActiveCount = 0
     private var dedicatedIdTop = 1
@@ -200,6 +200,35 @@ class GarbageCollectedHeap(
     private var markWorklistSize = 0
     private var markWorklistPeakSize = 0
     private var hostReferenceMarker: GcHostReferenceMarker? = null
+
+    private var sharing: HeapSharing? = null
+    private val maximumWordsTogether: Long get() = if (sharing == null) Int.MAX_VALUE.toLong() else MAXIMUM_STATIONARY_WORDS.toLong()
+
+    /**
+     * Keeps every object from now on where machine code can find it with what this returns. [addressOf] is the address of
+     * words that the platform's collector does not move.
+     */
+    fun share(addressOf: (HeapWords) -> Long): HeapSharing = sharing ?: HeapSharing(addressOf).also { created ->
+        sharing = created
+        payloadWords = payloadWords.copyTo(newWords(payloadWords.size))
+        created.describePayload(payloadWords)
+        for (pageId in 1 until pageIdTop) {
+            created.preparePage(pageId)
+            created.describePage(pageId, descriptorSemanticId(checkNotNull(pages[pageId]).descriptorKey))
+        }
+        for (index in 0 until dedicatedActiveCount) {
+            val dedicatedId = dedicatedIds[index]
+            val words = checkNotNull(dedicatedPayloads[dedicatedId])
+            val moved = words.copyTo(newWords(words.size))
+            created.describeDedicatedArray(dedicatedId, moved)
+            dedicatedPayloads[dedicatedId] = moved
+        }
+    }
+
+    private fun newWords(size: Int): HeapWords {
+        val sharing = sharing ?: return HeapWords(size)
+        return sharing.newWords(size)
+    }
 
     fun registerStruct(
         semanticId: Int,
@@ -534,13 +563,13 @@ class GarbageCollectedHeap(
         if (isDedicatedAddress(address)) {
             val words = checkNotNull(dedicatedPayloads[dedicatedId(address)])
             requireRange(words.size - 1, offset, length, "destination")
-            words.fill(value, offset + 1, offset + length + 1)
+            words.fillWords(value, offset + 1, offset + length + 1)
             return
         }
         val headerOffset = address - PAGE_WORDS
         val arrayLength = payloadWords[headerOffset].toInt()
         requireRange(arrayLength, offset, length, "destination")
-        payloadWords.fill(value, headerOffset + offset + 1, headerOffset + offset + length + 1)
+        payloadWords.fillWords(value, headerOffset + offset + 1, headerOffset + offset + length + 1)
     }
 
     fun copyArray(
@@ -551,7 +580,7 @@ class GarbageCollectedHeap(
         length: Int,
     ) {
         val sourceAddress = (sourceReference ushr RV_SHIFT_BITS).toInt()
-        val sourceWords: LongArray
+        val sourceWords: HeapWords
         val sourceBase: Int
         val sourceLength: Int
         if (isDedicatedAddress(sourceAddress)) {
@@ -565,7 +594,7 @@ class GarbageCollectedHeap(
         }
 
         val destinationAddress = (destinationReference ushr RV_SHIFT_BITS).toInt()
-        val destinationWords: LongArray
+        val destinationWords: HeapWords
         val destinationBase: Int
         val destinationLength: Int
         if (isDedicatedAddress(destinationAddress)) {
@@ -580,7 +609,7 @@ class GarbageCollectedHeap(
 
         requireRange(sourceLength, sourceOffset, length, "source")
         requireRange(destinationLength, destinationOffset, length, "destination")
-        sourceWords.copyInto(
+        sourceWords.copyWords(
             destination = destinationWords,
             destinationOffset = destinationBase + destinationOffset,
             startIndex = sourceBase + sourceOffset,
@@ -596,7 +625,7 @@ class GarbageCollectedHeap(
         length: Int,
     ) {
         val address = (rawReference ushr RV_SHIFT_BITS).toInt()
-        val destinationWords: LongArray
+        val destinationWords: HeapWords
         val destinationBase: Int
         val destinationLength: Int
         if (isDedicatedAddress(address)) {
@@ -610,8 +639,8 @@ class GarbageCollectedHeap(
         }
         requireRange(destinationLength, destinationOffset, length, "destination")
         requireRange(source.size, sourceOffset, length, "source")
-        source.copyInto(
-            destination = destinationWords,
+        destinationWords.writeWords(
+            source = source,
             destinationOffset = destinationBase + destinationOffset,
             startIndex = sourceOffset,
             endIndex = sourceOffset + length,
@@ -626,7 +655,7 @@ class GarbageCollectedHeap(
         length: Int,
     ): LongArray {
         val address = (rawReference ushr RV_SHIFT_BITS).toInt()
-        val sourceWords: LongArray
+        val sourceWords: HeapWords
         val sourceBase: Int
         val sourceLength: Int
         if (isDedicatedAddress(address)) {
@@ -640,7 +669,7 @@ class GarbageCollectedHeap(
         }
         requireRange(sourceLength, sourceOffset, length, "source")
         requireRange(destination.size, destinationOffset, length, "destination")
-        sourceWords.copyInto(
+        sourceWords.readWords(
             destination = destination,
             destinationOffset = destinationOffset,
             startIndex = sourceBase + sourceOffset,
@@ -658,7 +687,7 @@ class GarbageCollectedHeap(
         elementByteWidth: Int,
     ) {
         val address = (rawReference ushr RV_SHIFT_BITS).toInt()
-        val destinationWords: LongArray
+        val destinationWords: HeapWords
         val destinationBase: Int
         val destinationLength: Int
         if (isDedicatedAddress(address)) {
@@ -784,7 +813,7 @@ class GarbageCollectedHeap(
     ): LongArray {
         val address = (rawReference ushr RV_SHIFT_BITS).toInt()
         val payloadOffset = address - PAGE_WORDS + sourceOffset
-        payloadWords.copyInto(
+        payloadWords.readWords(
             destination = destination,
             destinationOffset = destinationOffset,
             startIndex = payloadOffset,
@@ -1404,7 +1433,7 @@ class GarbageCollectedHeap(
         val page = checkNotNull(pages[pageId])
         val headerOffset = pagePayloadWordOffset(pageId) + slotIndex * page.slotWords
         payloadWords[headerOffset] = length.toLong()
-        payloadWords.fill(value, headerOffset + 1, headerOffset + length + 1)
+        payloadWords.fillWords(value, headerOffset + 1, headerOffset + length + 1)
         return publishOrdinaryArray(pageId, page, slotIndex)
     }
 
@@ -1421,8 +1450,8 @@ class GarbageCollectedHeap(
         val page = checkNotNull(pages[pageId])
         val headerOffset = pagePayloadWordOffset(pageId) + slotIndex * page.slotWords
         payloadWords[headerOffset] = length.toLong()
-        source.copyInto(
-            destination = payloadWords,
+        payloadWords.writeWords(
+            source = source,
             destinationOffset = headerOffset + 1,
             startIndex = sourceOffset,
             endIndex = sourceOffset + length,
@@ -1525,6 +1554,7 @@ class GarbageCollectedHeap(
             val pageId = recycledPageIds[recycledIndex]
             val page = checkNotNull(pages[pageId])
             page.retask(descriptorKey, slotWords)
+            sharing?.describePage(pageId, descriptorSemanticId(descriptorKey))
             activePageIds = preparedActivePageIds
             descriptor.availablePageHeads = availablePageHeads
             recycledPageCount = recycledIndex
@@ -1543,10 +1573,13 @@ class GarbageCollectedHeap(
             slotWords = slotWords,
         )
         payloadWords = preparedPayloadWords
+        sharing?.describePayload(preparedPayloadWords)
+        sharing?.preparePage(pageId)
         pages = preparedPages
         activePageIds = preparedActivePageIds
         descriptor.availablePageHeads = availablePageHeads
         pages[pageId] = page
+        sharing?.describePage(pageId, descriptorSemanticId(descriptorKey))
         linkAvailableArrayPage(availablePageHeads, classIndex, page, pageId)
         activePageIds[activePageCount++] = pageId
         pageIdTop = pageId + 1
@@ -1569,9 +1602,9 @@ class GarbageCollectedHeap(
         value: Long,
     ): Long {
         requireDedicatedCapacity(length + 1)
-        val words = LongArray(length + 1)
+        val words = newWords(length + 1)
         words[0] = descriptorKey.toLong() and DEDICATED_DESCRIPTOR_MASK
-        words.fill(value, 1, words.size)
+        words.fillWords(value, 1, words.size)
         return publishDedicatedArray(words)
     }
 
@@ -1582,9 +1615,9 @@ class GarbageCollectedHeap(
         length: Int,
     ): Long {
         requireDedicatedCapacity(length + 1)
-        val words = LongArray(length + 1)
+        val words = newWords(length + 1)
         words[0] = descriptorKey.toLong() and DEDICATED_DESCRIPTOR_MASK
-        source.copyInto(words, 1, sourceOffset, sourceOffset + length)
+        words.writeWords(source, 1, sourceOffset, sourceOffset + length)
         return publishDedicatedArray(words)
     }
 
@@ -1596,7 +1629,7 @@ class GarbageCollectedHeap(
         elementByteWidth: Int,
     ): Long {
         requireDedicatedCapacity(length + 1)
-        val words = LongArray(length + 1)
+        val words = newWords(length + 1)
         words[0] = descriptorKey.toLong() and DEDICATED_DESCRIPTOR_MASK
         decodeDataInto(source, sourceByteOffset, length, elementByteWidth, words, 1)
         return publishDedicatedArray(words)
@@ -1608,7 +1641,7 @@ class GarbageCollectedHeap(
         }
     }
 
-    private fun publishDedicatedArray(words: LongArray): Long {
+    private fun publishDedicatedArray(words: HeapWords): Long {
         val issuedCount = dedicatedIdTop - 1
         val dedicatedId: Int
         if (dedicatedActiveCount < issuedCount) {
@@ -1628,6 +1661,7 @@ class GarbageCollectedHeap(
             dedicatedIds[dedicatedActiveCount] = dedicatedId
             dedicatedIdTop = dedicatedId + 1
         }
+        sharing?.describeDedicatedArray(dedicatedId, words)
         dedicatedPayloads[dedicatedId] = words
         dedicatedActiveCount++
         dedicatedPayloadWords += words.size
@@ -1636,7 +1670,7 @@ class GarbageCollectedHeap(
         return (address.toLong() shl RV_SHIFT_BITS) or RV_TYPE_ARRAY
     }
 
-    private fun dedicatedPayloadDirectoryWithCapacity(requiredCapacity: Int): Array<LongArray?> =
+    private fun dedicatedPayloadDirectoryWithCapacity(requiredCapacity: Int): Array<HeapWords?> =
         if (requiredCapacity <= dedicatedPayloads.size) {
             dedicatedPayloads
         } else {
@@ -1659,7 +1693,7 @@ class GarbageCollectedHeap(
         sourceByteOffset: Int,
         length: Int,
         elementByteWidth: Int,
-        destination: LongArray,
+        destination: HeapWords,
         destinationOffset: Int,
     ) {
         var sourceOffset = sourceByteOffset
@@ -1838,8 +1872,8 @@ class GarbageCollectedHeap(
         slotIndex: Int,
     ): Long {
         val wordOffset = slotIndex * page.slotWords
-        source.copyInto(
-            destination = payloadWords,
+        payloadWords.writeWords(
+            source = source,
             destinationOffset = pagePayloadWordOffset(pageId) + wordOffset,
             startIndex = sourceOffset,
             endIndex = sourceOffset + payloadWordCount,
@@ -1959,6 +1993,7 @@ class GarbageCollectedHeap(
             val pageId = recycledPageIds[recycledIndex]
             val page = checkNotNull(pages[pageId])
             page.retask(descriptorKey, slotWords)
+            sharing?.describePage(pageId, descriptorSemanticId(descriptorKey))
             activePageIds = preparedActivePageIds
             recycledPageCount = recycledIndex
             linkAvailablePage(descriptor, page, pageId)
@@ -1977,9 +2012,12 @@ class GarbageCollectedHeap(
         )
 
         payloadWords = preparedPayloadWords
+        sharing?.describePayload(preparedPayloadWords)
+        sharing?.preparePage(pageId)
         pages = preparedPages
         activePageIds = preparedActivePageIds
         pages[pageId] = page
+        sharing?.describePage(pageId, descriptorSemanticId(descriptorKey))
         linkAvailablePage(descriptor, page, pageId)
         activePageIds[activePageCount++] = pageId
         pageIdTop = pageId + 1
@@ -1989,14 +2027,14 @@ class GarbageCollectedHeap(
     private fun canCommitOrdinaryPage(): Boolean {
         if (pageIdTop > maximumPageCount) return false
         val requiredWords = pageIdTop.toLong() * PAGE_WORDS
-        return requiredWords + dedicatedPayloadWords <= maximumPayloadWords()
+        return requiredWords + dedicatedPayloadWords <= maximumPayloadWords() && requiredWords <= maximumWordsTogether
     }
 
-    private fun payloadWordsWithCapacity(requiredPageCount: Int): LongArray {
+    private fun payloadWordsWithCapacity(requiredPageCount: Int): HeapWords {
         val requiredWords = requiredPageCount.toLong() * PAGE_WORDS
         if (requiredWords <= payloadWords.size) return payloadWords
 
-        val maximumWords = retainedWordLimit - dedicatedPayloadWords
+        val maximumWords = minOf(retainedWordLimit - dedicatedPayloadWords, maximumWordsTogether)
         if (requiredWords > maximumWords) {
             throw GuestHeapOutOfMemoryException("retained guest payload capacity exhausted")
         }
@@ -2010,7 +2048,7 @@ class GarbageCollectedHeap(
         }
         val capacityWords = capacityPages * PAGE_WORDS
         check(capacityWords in requiredWords..maximumWords)
-        return payloadWords.copyOf(capacityWords.toInt())
+        return payloadWords.copyTo(newWords(capacityWords.toInt()))
     }
 
     private fun pageDirectoryWithCapacity(requiredCapacity: Int): Array<Page?> =
@@ -2833,4 +2871,9 @@ class GarbageCollectedHeap(
             nextAvailablePageId = NO_PAGE_ID
         }
     }
+}
+
+private fun HeapWords.copyTo(destination: HeapWords): HeapWords {
+    copyWords(destination, 0, 0, size)
+    return destination
 }

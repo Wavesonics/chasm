@@ -17,6 +17,17 @@ class Interrupt(val enabled: Boolean = false) {
      */
     @Volatile
     var requested: Boolean = false
+        set(value) {
+            // Raised after the signal and cleared before it, so a racing raise and clear never leave only the signal
+            // raised, which no later call would clear.
+            if (value) signal?.set(true)
+            field = value
+            if (!value) signal?.set(false)
+        }
+
+    /** Follows [requested] for machine code, which cannot read this object. Set before any such code runs, and never replaced. */
+    @Volatile
+    var signal: InterruptSignal? = null
 
     /**
      * Calls running on the store, a host function's calls back into it included. Written only by
@@ -26,4 +37,10 @@ class Interrupt(val enabled: Boolean = false) {
      */
     @Volatile
     var depth: Int = 0
+}
+
+/** A copy of [Interrupt.requested] outside the Kotlin heap. [set] is called from any thread. */
+@InternalChasmApi
+interface InterruptSignal {
+    fun set(raised: Boolean)
 }
