@@ -1,0 +1,24 @@
+{
+  "foreign": {
+    "downcalls": [
+      { "returnType": "jint", "parameterTypes": ["jlong", "jlong", "jlong", "jlong", "jlong"] },
+      { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "jint", "jint", "jint", "jlong"] },
+      { "returnType": "jint", "parameterTypes": ["jlong", "jlong", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["jlong", "jlong"] },
+      { "returnType": "jint", "parameterTypes": ["jlong"] },
+      { "returnType": "jint", "parameterTypes": ["jlong", "jlong", "jlong"] },
+      { "returnType": "jlong", "parameterTypes": [] },
+      { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "jint", "jint"] },
+      { "returnType": "jint", "parameterTypes": ["jlong", "jlong", "jint", "jlong"] },
+      { "returnType": "jlong", "parameterTypes": ["jlong"] }
+    ],
+    "directUpcalls": [
+      {
+        "class": "io.github.charlietap.chasm.native.NativePlatform",
+        "method": "helper",
+        "returnType": "jint",
+        "parameterTypes": ["jlong", "jint", "jlong"]
+      }
+    ]
+  }
+}

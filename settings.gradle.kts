@@ -92,6 +92,7 @@ include(":compiler:driver")
 include(":compiler:frontend")
 
 include(":runtime-compiled")
+include(":runtime-native")
 include(":runtime:address")
 include(":runtime:compiled-format")
 include(":runtime:core")

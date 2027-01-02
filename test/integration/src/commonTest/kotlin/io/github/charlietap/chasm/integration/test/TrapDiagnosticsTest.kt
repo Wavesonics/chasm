@@ -22,6 +22,7 @@ import io.github.charlietap.chasm.host.HostFunction
 import io.github.charlietap.chasm.host.HostFunctionException
 import io.github.charlietap.chasm.integration.EXCLUSIONS
 import io.github.charlietap.chasm.integration.INTERPRETER
+import io.github.charlietap.chasm.integration.NATIVE
 import io.github.charlietap.chasm.integration.TestRunner
 import io.github.charlietap.chasm.integration.TestScope
 import io.github.charlietap.chasm.integration.integrationTest
@@ -746,6 +747,6 @@ class TrapDiagnosticsTest {
         const val START_IMPORT_FIXTURE = "trap_diagnostics_start_import"
         const val PAGE_SIZE = 65536L
         val DIAGNOSTICS = RuntimeConfig(stacktraces = true)
-        val COMPILED_ONLY = EXCLUSIONS + mapOf(INTERPRETER to setOf(START_IMPORT_FIXTURE))
+        val COMPILED_ONLY = EXCLUSIONS + listOf(INTERPRETER, NATIVE).associateWith { setOf(START_IMPORT_FIXTURE) }
     }
 }

@@ -2,6 +2,7 @@ package io.github.charlietap.chasm.integration
 
 const val INTERPRETER = "interpreter"
 const val COMPILED = "compiled"
+const val NATIVE = "native"
 
 val EXCLUSIONS: Map<String, Set<String>> = mapOf(
     COMPILED to setOf("simd", "threads"),
